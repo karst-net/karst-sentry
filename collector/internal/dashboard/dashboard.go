@@ -95,18 +95,28 @@ func basicAuth(user, pass string, next http.Handler) http.Handler {
 	})
 }
 
-// domainSummary is one row of a device's top-domains table.
+// domainSummary is one row of a device's top-domains table. `Domain` is
+// the remote IP address itself when no DNS answer correlated to any of
+// this row's flows -- never the literal placeholder "(unresolved)" a
+// reader can't act on, since the IP is exactly what a parent would need
+// to look up what the unresolved destination actually was.
 type domainSummary struct {
-	Domain     string
-	Visits     int
-	BytesTotal int64
+	Domain    string
+	Visits    int
+	BytesIn   int64
+	BytesOut  int64
+	FirstSeen time.Time
+	LastSeen  time.Time
 }
 
 // daySummary is one row of a device's day-by-day timeline.
 type daySummary struct {
-	Day        string
-	Visits     int
-	BytesTotal int64
+	Day       string
+	Visits    int
+	BytesIn   int64
+	BytesOut  int64
+	FirstSeen time.Time
+	LastSeen  time.Time
 }
 
 type deviceReport struct {
@@ -122,28 +132,41 @@ func buildReport(device store.Device, events []store.VisitEvent, days int) devic
 	byDay := map[string]*daySummary{}
 
 	for _, e := range events {
-		domain := "(unresolved)"
+		domain := e.RemoteIP
 		if e.Domain != nil && *e.Domain != "" {
 			domain = *e.Domain
 		}
-		total := e.BytesIn + e.BytesOut
 
 		d := byDomain[domain]
 		if d == nil {
-			d = &domainSummary{Domain: domain}
+			d = &domainSummary{Domain: domain, FirstSeen: e.TS, LastSeen: e.TS}
 			byDomain[domain] = d
 		}
 		d.Visits++
-		d.BytesTotal += total
+		d.BytesIn += e.BytesIn
+		d.BytesOut += e.BytesOut
+		if e.TS.Before(d.FirstSeen) {
+			d.FirstSeen = e.TS
+		}
+		if e.TS.After(d.LastSeen) {
+			d.LastSeen = e.TS
+		}
 
 		day := e.TS.Format("2006-01-02")
 		dy := byDay[day]
 		if dy == nil {
-			dy = &daySummary{Day: day}
+			dy = &daySummary{Day: day, FirstSeen: e.TS, LastSeen: e.TS}
 			byDay[day] = dy
 		}
 		dy.Visits++
-		dy.BytesTotal += total
+		dy.BytesIn += e.BytesIn
+		dy.BytesOut += e.BytesOut
+		if e.TS.Before(dy.FirstSeen) {
+			dy.FirstSeen = e.TS
+		}
+		if e.TS.After(dy.LastSeen) {
+			dy.LastSeen = e.TS
+		}
 	}
 
 	var topDomains []domainSummary
@@ -151,7 +174,7 @@ func buildReport(device store.Device, events []store.VisitEvent, days int) devic
 		topDomains = append(topDomains, *d)
 	}
 	sort.Slice(topDomains, func(i, j int) bool {
-		return topDomains[i].BytesTotal > topDomains[j].BytesTotal
+		return topDomains[i].BytesIn+topDomains[i].BytesOut > topDomains[j].BytesIn+topDomains[j].BytesOut
 	})
 
 	var timeline []daySummary
@@ -171,6 +194,17 @@ func buildReport(device store.Device, events []store.VisitEvent, days int) devic
 
 var funcs = template.FuncMap{
 	"bytes": formatBytes,
+	"span":  formatSpan,
+}
+
+// formatSpan renders when a row's requests actually occurred, not just
+// how many -- a single timestamp if every request landed in the same
+// minute, otherwise a "first - last" range in layout.
+func formatSpan(first, last time.Time, layout string) string {
+	if first.Format(layout) == last.Format(layout) {
+		return first.Format(layout)
+	}
+	return fmt.Sprintf("%s - %s", first.Format(layout), last.Format(layout))
 }
 
 func formatBytes(n int64) string {
@@ -228,19 +262,19 @@ var deviceTemplate = template.Must(template.New("device").Funcs(funcs).Parse(`
 
 <h2>Top domains by data transferred</h2>
 <table border="1" cellpadding="4">
-<tr><th>Domain</th><th>Visits</th><th>Data</th></tr>
+<tr><th>Domain</th><th>Visits</th><th>When</th><th>Downloaded</th><th>Uploaded</th></tr>
 {{range .TopDomains}}
-<tr><td>{{.Domain}}</td><td>{{.Visits}}</td><td>{{bytes .BytesTotal}}</td></tr>
+<tr><td>{{.Domain}}</td><td>{{.Visits}}</td><td>{{span .FirstSeen .LastSeen "2006-01-02 15:04"}}</td><td>{{bytes .BytesIn}}</td><td>{{bytes .BytesOut}}</td></tr>
 {{else}}
-<tr><td colspan="3">No activity in this window.</td></tr>
+<tr><td colspan="5">No activity in this window.</td></tr>
 {{end}}
 </table>
 
 <h2>Timeline</h2>
 <table border="1" cellpadding="4">
-<tr><th>Day</th><th>Visits</th><th>Data</th></tr>
+<tr><th>Day</th><th>Visits</th><th>When</th><th>Downloaded</th><th>Uploaded</th></tr>
 {{range .Timeline}}
-<tr><td>{{.Day}}</td><td>{{.Visits}}</td><td>{{bytes .BytesTotal}}</td></tr>
+<tr><td>{{.Day}}</td><td>{{.Visits}}</td><td>{{span .FirstSeen .LastSeen "15:04"}}</td><td>{{bytes .BytesIn}}</td><td>{{bytes .BytesOut}}</td></tr>
 {{end}}
 </table>
 
