@@ -81,3 +81,21 @@ jobs:
           echo "==> net.karst.sentry.filter.systemextension entitlements"
           codesign -d --entitlements - "$app/Contents/Library/SystemExtensions/net.karst.sentry.filter.systemextension"
         working-directory: client
+
+      # `ditto`, not `zip`: it's Apple's own recommended way to archive a
+      # signed bundle for transport -- preserves the nested bundles' exact
+      # structure and permission bits so the signature verifies identically
+      # after round-tripping through the artifact store and back down to a
+      # real Mac, which is the actual point of uploading this at all (to
+      # test real System Extension activation on hardware, not just in CI).
+      - name: Archive for download
+        if: ${{ env.APPLE_CERT_P12 != '' }}
+        run: ditto -c -k --keepParent dist/KarstSentryStatus.app KarstSentryStatus.app.zip
+        working-directory: client
+
+      - uses: actions/upload-artifact@v4
+        if: ${{ env.APPLE_CERT_P12 != '' }}
+        with:
+          name: KarstSentryStatus-signed-app
+          path: client/KarstSentryStatus.app.zip
+          retention-days: 5
