@@ -21,6 +21,17 @@ import SentryCore
 /// handle this flow normally" (i.e. it still resolves correctly, this
 /// provider simply doesn't observe it). DNS over HTTPS/TLS doesn't use
 /// port 53 at all and is invisible to this extension entirely.
+/// Wraps a value Apple's NetworkExtension overlay hasn't (yet, as of the
+/// macOS 15 SDK) audited as `Sendable` -- `NEAppProxyUDPFlow` here -- so
+/// it can cross into a `Task { }`'s required-`@Sendable` closure. `@unchecked`
+/// because nothing about the type system proves this safe; what does is
+/// NetworkExtension's own contract that a flow's methods are safe to call
+/// from any queue/thread, same as any other reference type designed for
+/// completion-handler-based APIs predating structured concurrency.
+private struct UncheckedSendableBox<Value>: @unchecked Sendable {
+    let value: Value
+}
+
 final class DNSProxyProvider: NEDNSProxyProvider {
     private var dnsQueue: DurableQueue<DNSRecord>?
 
@@ -71,7 +82,8 @@ final class DNSProxyProvider: NEDNSProxyProvider {
                         DNSRecord(ts: Date(), qname: qname, resolvedIPs: response.answerAddresses)
                     )
                 }
-                Task { try? await flow.writeDatagrams([(data, endpoint)]) }
+                let flowBox = UncheckedSendableBox(value: flow)
+                Task { try? await flowBox.value.writeDatagrams([(data, endpoint)]) }
                 pumpUpstreamToFlow(connection, endpoint: endpoint)
             }
         }
