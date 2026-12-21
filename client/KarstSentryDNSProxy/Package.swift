@@ -1,4 +1,4 @@
-// swift-tools-version:6.0
+// swift-tools-version:5.9
 // SPDX-License-Identifier: MIT OR Apache-2.0
 // Copyright the karst-sentry contributors.
 //
@@ -17,12 +17,18 @@
 // point this needs (not Xcode's app-extension template's), and
 // DNSProxy.entitlements / Info.plist for what's still a template pending
 // a real Apple Developer Team ID.
+//
+// macOS 15, not karst's own .macOS(.v13): CI found that
+// NEAppProxyUDPFlow's open(withLocalFlowEndpoint:)/readDatagrams/
+// writeDatagrams -- the actual, current API shape, confirmed by that same
+// CI run -- are marked unavailable before macOS 15. No older-OS fallback
+// is worth writing for a brand-new prototype package.
 
 import PackageDescription
 
 let package = Package(
     name: "KarstSentryDNSProxy",
-    platforms: [.macOS(.v13)],
+    platforms: [.macOS(.v15)],
     dependencies: [
         .package(path: "../SentryCore")
     ],

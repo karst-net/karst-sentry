@@ -71,7 +71,7 @@ final class DNSProxyProvider: NEDNSProxyProvider {
                         DNSRecord(ts: Date(), qname: qname, resolvedIPs: response.answerAddresses)
                     )
                 }
-                _ = flow.writeDatagrams([(data, endpoint)])
+                Task { try? await flow.writeDatagrams([(data, endpoint)]) }
                 pumpUpstreamToFlow(connection, endpoint: endpoint)
             }
         }

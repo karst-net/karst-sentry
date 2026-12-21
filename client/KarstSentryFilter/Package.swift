@@ -1,4 +1,4 @@
-// swift-tools-version:6.0
+// swift-tools-version:5.9
 // SPDX-License-Identifier: MIT OR Apache-2.0
 // Copyright the karst-sentry contributors.
 //

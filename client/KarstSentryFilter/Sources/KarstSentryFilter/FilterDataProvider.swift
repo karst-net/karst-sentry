@@ -48,7 +48,7 @@ final class FilterDataProvider: NEFilterDataProvider {
 
     override func handleNewFlow(_ flow: NEFilterFlow) -> NEFilterNewFlowVerdict {
         guard let socketFlow = flow as? NEFilterSocketFlow,
-              let remote = socketFlow.remoteEndpoint,
+              let remote = socketFlow.remoteFlowEndpoint,
               case let .hostPort(host, port) = remote else {
             return .allow()
         }
@@ -81,12 +81,12 @@ final class FilterDataProvider: NEFilterDataProvider {
         return .allow()
     }
 
-    override func handleInboundDataComplete(from flow: NEFilterFlow) -> NEFilterDataVerdict {
+    override func handleInboundDataComplete(for flow: NEFilterFlow) -> NEFilterDataVerdict {
         finish(flow)
         return .allow()
     }
 
-    override func handleOutboundDataComplete(from flow: NEFilterFlow) -> NEFilterDataVerdict {
+    override func handleOutboundDataComplete(for flow: NEFilterFlow) -> NEFilterDataVerdict {
         finish(flow)
         return .allow()
     }
