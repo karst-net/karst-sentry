@@ -1,0 +1,83 @@
+name: macOS client package
+
+# Runs client/build-macos-app.sh end to end: stages KarstSentryStatus.app
+# with both system extensions nested inside it, then signs all three with
+# their real embedded Developer ID provisioning profiles -- the first place
+# this repo actually tests the thing the three macos-sentry*-swift-build.yml
+# workflows' own codesign steps cannot: a real bundle, not a bare
+# executable, with a real provisioning profile embedded before signing, the
+# way AMFI actually needs it at launch (karst#159's own real-hardware
+# finding, carried forward in build-macos-app.sh's header comment).
+#
+# Headless SSH to vm-mac could stage the bundle fine but not sign it --
+# same errSecInternalComponent quirk the three per-package workflows'
+# own history already worked around by moving signing here instead.
+
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - 'client/**'
+      - '.github/workflows/macos-client-package.yml'
+
+jobs:
+  package:
+    name: build-macos-app.sh
+    runs-on: macos-15
+    timeout-minutes: 20
+    env:
+      APPLE_CERT_P12: ${{ secrets.APPLE_CERT_P12 }}
+    steps:
+      - uses: actions/checkout@v4
+      - run: swift --version
+
+      # Same throwaway-keychain reasoning as the three per-package
+      # workflows' own copy of this step.
+      - name: Import signing certificates
+        if: ${{ env.APPLE_CERT_P12 != '' }}
+        env:
+          APPLE_CERT_PASSWORD: ${{ secrets.APPLE_CERT_PASSWORD }}
+        run: |
+          keychain="$RUNNER_TEMP/karst-sentry-signing.keychain-db"
+          password="$(openssl rand -base64 24)"
+          security create-keychain -p "$password" "$keychain"
+          security set-keychain-settings -lut 3600 "$keychain"
+          security unlock-keychain -p "$password" "$keychain"
+          echo "$APPLE_CERT_P12" | base64 --decode > "$RUNNER_TEMP/certs.p12"
+          security import "$RUNNER_TEMP/certs.p12" -k "$keychain" \
+            -P "$APPLE_CERT_PASSWORD" -T /usr/bin/codesign
+          security set-key-partition-list -S apple-tool:,apple: -s -k "$password" "$keychain"
+          security list-keychains -d user -s "$keychain" $(security list-keychains -d user | tr -d '"')
+          rm -f "$RUNNER_TEMP/certs.p12"
+          security find-identity -v -p codesigning "$keychain"
+          echo "KARST_SENTRY_CODESIGN_IDENTITY=$(security find-identity -v -p codesigning "$keychain" | grep 'Developer ID Application' | head -1 | sed 's/.*"\(.*\)"/\1/')" >> "$GITHUB_ENV"
+
+      - name: Decode provisioning profiles
+        if: ${{ env.APPLE_CERT_P12 != '' }}
+        env:
+          APPLE_PROVISION_PROFILE_STATUS: ${{ secrets.APPLE_PROVISION_PROFILE_STATUS }}
+          APPLE_PROVISION_PROFILE_DNSPROXY: ${{ secrets.APPLE_PROVISION_PROFILE_DNSPROXY }}
+          APPLE_PROVISION_PROFILE_FILTER: ${{ secrets.APPLE_PROVISION_PROFILE_FILTER }}
+        run: |
+          echo "$APPLE_PROVISION_PROFILE_STATUS" | base64 --decode > "$RUNNER_TEMP/status.provisionprofile"
+          echo "$APPLE_PROVISION_PROFILE_DNSPROXY" | base64 --decode > "$RUNNER_TEMP/dnsproxy.provisionprofile"
+          echo "$APPLE_PROVISION_PROFILE_FILTER" | base64 --decode > "$RUNNER_TEMP/filter.provisionprofile"
+          echo "KARST_SENTRY_PROVISION_PROFILE_STATUS=$RUNNER_TEMP/status.provisionprofile" >> "$GITHUB_ENV"
+          echo "KARST_SENTRY_PROVISION_PROFILE_DNSPROXY=$RUNNER_TEMP/dnsproxy.provisionprofile" >> "$GITHUB_ENV"
+          echo "KARST_SENTRY_PROVISION_PROFILE_FILTER=$RUNNER_TEMP/filter.provisionprofile" >> "$GITHUB_ENV"
+
+      - name: client/build-macos-app.sh
+        run: ./build-macos-app.sh --require-signing
+        working-directory: client
+
+      - name: Verify the signed bundle
+        run: |
+          app=dist/KarstSentryStatus.app
+          codesign --verify --deep --strict --verbose=2 "$app"
+          echo "==> KarstSentryStatus.app entitlements"
+          codesign -d --entitlements - "$app"
+          echo "==> net.karst.sentry.dnsproxy.systemextension entitlements"
+          codesign -d --entitlements - "$app/Contents/Library/SystemExtensions/net.karst.sentry.dnsproxy.systemextension"
+          echo "==> net.karst.sentry.filter.systemextension entitlements"
+          codesign -d --entitlements - "$app/Contents/Library/SystemExtensions/net.karst.sentry.filter.systemextension"
+        working-directory: client
