@@ -1,0 +1,53 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+  SPDX-License-Identifier: MIT OR Apache-2.0
+  Copyright the karst-sentry contributors.
+
+  Template -- see client/KarstSentryDNSProxy/Info.plist's own header
+  comment, which applies here unchanged except for the extension point
+  itself: `com.apple.networkextension.filter-data` is the Content Filter
+  Data Provider's extension point (as opposed to DNS Proxy's or Packet
+  Tunnel's), still requiring both NSExtension/NSExtensionPrincipalClass
+  and NetworkExtension/NEProviderClasses per karst's own real-hardware
+  finding (karst#159).
+-->
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <key>CFBundleName</key>
+    <string>KarstSentryFilter</string>
+    <key>CFBundleDisplayName</key>
+    <string>karst-sentry Filter</string>
+    <key>CFBundleIdentifier</key>
+    <string>net.karst.sentry.filter</string>
+    <key>CFBundleExecutable</key>
+    <string>KarstSentryFilter</string>
+    <key>CFBundlePackageType</key>
+    <string>SYSX</string>
+    <key>CFBundleShortVersionString</key>
+    <string>0.0.0</string>
+    <key>CFBundleVersion</key>
+    <string>0.0.0</string>
+    <key>LSMinimumSystemVersion</key>
+    <string>13.0</string>
+    <key>NSHumanReadableCopyright</key>
+    <string>Copyright the karst-sentry contributors. MIT OR Apache-2.0.</string>
+    <key>NSSystemExtensionUsageDescription</key>
+    <string>karst-sentry uses a system extension to observe network flows (remote address, protocol, byte counts) for its network-activity report.</string>
+    <key>NSExtension</key>
+    <dict>
+        <key>NSExtensionPointIdentifier</key>
+        <string>com.apple.networkextension.filter-data</string>
+        <key>NSExtensionPrincipalClass</key>
+        <string>KarstSentryFilter.FilterDataProvider</string>
+    </dict>
+    <key>NetworkExtension</key>
+    <dict>
+        <key>NEProviderClasses</key>
+        <dict>
+            <key>com.apple.networkextension.filter-data</key>
+            <string>KarstSentryFilter.FilterDataProvider</string>
+        </dict>
+    </dict>
+</dict>
+</plist>

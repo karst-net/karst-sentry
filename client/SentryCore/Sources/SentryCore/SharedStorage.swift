@@ -13,14 +13,14 @@ public enum SharedStorage {
         FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: appGroup)
     }
 
-    /// Written by `DNSProxyExtension`, read and drained by the main app.
+    /// Written by `KarstSentryDNSProxy`, read and drained by the main app.
     public static func dnsQueue(appGroup: String) -> DurableQueue<DNSRecord>? {
         containerURL(appGroup: appGroup).map {
             DurableQueue(fileURL: $0.appendingPathComponent("dns-queue.jsonl"))
         }
     }
 
-    /// Written by `FilterExtension`, read and drained by the main app.
+    /// Written by `KarstSentryFilter`, read and drained by the main app.
     public static func flowQueue(appGroup: String) -> DurableQueue<FlowRecord>? {
         containerURL(appGroup: appGroup).map {
             DurableQueue(fileURL: $0.appendingPathComponent("flow-queue.jsonl"))

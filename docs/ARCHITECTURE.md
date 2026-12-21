@@ -5,12 +5,12 @@
 ```
 managed device (e.g. macOS, standard user)         collector host
 ┌───────────────────────────────────────┐         ┌──────────────────────────┐
-│ DNSProxyExtension (own OS process)     │         │ karst-sentry collector   │
+│ DNS proxy extension (own OS process)   │         │ karst-sentry collector   │
 │  - every DNS query, forwarded upstream │         │  (own network, isolated  │
 │    intact                              │         │   from anything else on │
 │  - writes DNSRecord → dns-queue.jsonl ─┼─┐       │   the host)              │
 │                                         │ │       │                          │
-│ FilterExtension (own OS process)       │ │ shared │  - /v1/devices/{id}/    │
+│ Filter extension (own OS process)      │ │ shared │  - /v1/devices/{id}/    │
 │  - every new flow: remote ip:port,     │ │  App   │    events (bearer auth) │
 │    proto, byte tally in/out            │ │ Group  │  - SQLite storage       │
 │  - writes FlowRecord → flow-queue.jsonl┼─┤  dir   │  - / dashboard (basic   │
@@ -27,7 +27,7 @@ managed device (e.g. macOS, standard user)         collector host
 
 **Why three separate on-disk queues, not one shared in-memory object**:
 each System Extension macOS activates runs as its own OS process -- there
-is no shared memory between `DNSProxyExtension`, `FilterExtension`, and
+is no shared memory between `KarstSentryDNSProxy`, `KarstSentryFilter`, and
 the main app. A file in the shared App Group container, not an in-process
 `Correlator` instance, is what actually connects them. `SentryCore`'s
 `DurableQueue<Record>` is generic over exactly the three record types

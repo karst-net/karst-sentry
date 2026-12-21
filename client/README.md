@@ -2,29 +2,66 @@
 
 # karst-sentry client (macOS)
 
-This was written and organized as source files outside Xcode (no Mac was
-available while writing it), so there is no `.xcodeproj` yet. The Swift
-itself is real and, for `SentryCore`, has tests; the two Network
-Extensions' use of `NEDNSProxyProvider`/`NEFilterDataProvider` has real
-uncertainty in it that only Xcode on a Mac can resolve — see the comments
-in `DNSProxyExtension/DNSProxyProvider.swift` and
-`FilterExtension/FilterDataProvider.swift` for exactly what to check.
+Structured as plain SwiftPM packages, not an Xcode project — following
+`karst-net/karst`'s own precedent for exactly this situation
+(`packaging/macos/KarstPacketTunnel`, `KarstPacketTunnelAppExtension`,
+`KarstStatus`): karst itself has no `.xcodeproj` anywhere, including for
+its Network Extension provider code, and builds/tests all of it with plain
+`swift build`/`swift test`, verified on GitHub-hosted macOS runners
+(`.github/workflows/macos-*-swift-build.yml`) rather than locally in
+Xcode. This repo's `.github/workflows/` does the same for the four
+packages below. No Mac was available while writing most of this; CI on a
+real macOS runner (full Xcode, Network Extension SDK) is how it actually
+gets compiler/linker feedback, not Xcode's UI.
 
 ## What's here
 
-- `SentryCore/` — a Swift package, fully buildable and tested with
-  `swift test` on a Mac (no Xcode project needed for this part): models,
-  the on-disk `DurableQueue`, DNS message parsing, the `Correlator`, the
+- `SentryCore/` — plain library package: models, the on-disk
+  `DurableQueue`, DNS message parsing, the `Correlator`, the
   `CorrelationRunner` that drains the two extensions' queues, and
-  `Uploader`. This is where the actually-verified logic lives.
-- `App/` — the menu bar app's SwiftUI source (`KarstSentryApp.swift`,
-  `StatusView.swift`, `ReportingLoop.swift`).
-- `DNSProxyExtension/` — `NEDNSProxyProvider` subclass source.
-- `FilterExtension/` — `NEFilterDataProvider` subclass source.
+  `Uploader`. Has tests. Verified passing both in CI and, by hand, on a
+  real (Command-Line-Tools-only) Mac — see "First: verify SentryCore on
+  its own" below.
+- `KarstSentryStatus/` — the menu bar host app. AppKit (`NSStatusItem`),
+  not SwiftUI — matches `KarstStatus`'s proven shape. Also owns
+  `SystemExtensionActivator.swift` (submits the `OSSystemExtensionRequest`
+  that activates the two extensions below — adapted from karst's own,
+  which that project's comments describe as verified on real hardware)
+  and `ReportingLoop.swift` (correlation + upload, moved here unchanged).
+- `KarstSentryDNSProxy/` — `NEDNSProxyProvider` System Extension,
+  executable target (`main.swift` calls
+  `NEProvider.startSystemExtensionMode()` + `dispatchMain()`, same as
+  karst's `KarstPacketTunnel/main.swift`).
+- `KarstSentryFilter/` — `NEFilterDataProvider` System Extension, same
+  shape as `KarstSentryDNSProxy`.
+
+Each of the three non-`SentryCore` packages carries its own `Info.plist`
+and `.entitlements` file alongside `Package.swift` — `swift build` doesn't
+read either (there's no bundling/signing step here yet, matching karst's
+own packaging split: a plain package build, and a separate script that
+stages `Info.plist`/entitlements into a real signed bundle). They exist so
+the real values are written down, reviewed, and ready for whoever adds
+that packaging script, instead of being invented at that point from
+scratch. `net.karst.sentry.*` bundle identifiers, `group.net.karst.sentry`
+App Group, and `TEAMID` as a literal placeholder for your real 10-character
+Apple Developer Team ID throughout — replace every `TEAMID` occurrence
+before actually signing anything.
+
+## CI
+
+`.github/workflows/macos-*-swift-build.yml`, one per package, each
+`runs-on: macos-15` (full Xcode preinstalled) and runs `swift build`
+and/or `swift test` for that package — mirroring karst's own
+`macos-packettunnel-swift-build.yml`/`macos-appextension-swift-build.yml`/
+`macos-status-swift-build.yml` almost exactly. This is the actual
+verification mechanism for the two Network Extension packages: neither
+has been opened in Xcode or run on real hardware, so "does it compile and
+link against the real NetworkExtension SDK" is a genuinely open question
+each of these workflows answers, not a formality.
 
 ## First: verify SentryCore on its own
 
-Actually run, on `vm-mac` (Command Line Tools only, no full Xcode,
+Already done, on `vm-mac` (Command Line Tools only, no full Xcode,
 Swift 6.4): all 13 tests pass.
 
 ```sh
@@ -33,71 +70,59 @@ swift test
 ```
 
 If that fails with `TestingMacros` / "plugin for module 'TestingMacros'
-not found" — happened on a Command-Line-Tools-only install, not
-reproduced with full Xcode — force the plugin path explicitly:
+not found" — happened on a Command-Line-Tools-only install, not expected
+on CI's full-Xcode runners — force the plugin path explicitly:
 
 ```sh
 swift test -Xswiftc -plugin-path -Xswiftc \
   /Library/Developer/CommandLineTools/usr/lib/swift/host/plugins/testing
 ```
 
-Do this before wiring anything into Xcode — if this doesn't pass, nothing
-built on top of it will work either, and it's much faster to iterate on
-here than inside Xcode's extension-debugging cycle. Uses Swift Testing
-(`import Testing`, `@Test`), not XCTest — XCTest itself isn't resolvable
-without a full Xcode install, and Swift Testing is bundled with the
-toolchain.
+Uses Swift Testing (`import Testing`, `@Test`), not XCTest — XCTest isn't
+resolvable without a full Xcode install, and Swift Testing ships with the
+toolchain, so this (unlike the two extension packages) also runs on a
+Command-Line-Tools-only Mac, not only in CI.
 
-## Setting up the Xcode project
+## Building the other three packages
 
-1. **New Xcode project** → macOS → App. Product name `KarstSentry`,
-   interface SwiftUI, language Swift. Delete the template's generated
-   `ContentView.swift`/`App.swift`; add this directory's `App/*.swift`
-   instead.
-2. **Add SentryCore as a local Swift package dependency**: File → Add
-   Package Dependencies → Add Local… → select `client/SentryCore`. Add
-   the `SentryCore` library product to the App target.
-3. **Add the two extension targets**: File → New → Target → for each,
-   "Network Extension" (macOS) → choose **DNS Proxy** for one, **Filter
-   Data Provider** for the other. Name them `DNSProxyExtension` and
-   `FilterExtension` to match these directories. Replace Xcode's
-   generated provider source file in each with this directory's
-   corresponding `*.swift` file. Add the `SentryCore` package product to
-   both extension targets too.
-4. **App Group**: for the App target and both extension targets, add the
-   **App Groups** capability (Signing & Capabilities), same group id in
-   all three — `group.net.karst.sentry` (matches
-   `SentryCore/Sources/SentryCore/AppGroup.swift`; change it there too if
-   you use a different id, since all three targets must agree).
-5. **Network Extension entitlement**: both extension targets need the
-   **Network Extensions** capability with the right provider type
-   checked (DNS Proxy / Content Filter — Data Provider). This requires
-   your paid Apple Developer account's App ID configuration to include
-   the Network Extension entitlement; Xcode will prompt you to fix this
-   under your team once you add the capability.
-6. **Signing**: set your Developer Team for all three targets. For actual
-   distribution/install outside Xcode's own debug-run, you'll want to
-   archive, sign, and notarize — standard `notarytool` flow, no
-   karst-sentry-specific steps beyond having the entitlements above
-   correctly approved for your App ID.
-7. **Bundle identifiers**: pick a consistent reverse-DNS prefix, e.g.
-   `net.karst.sentry` (app), `net.karst.sentry.dnsproxy`,
-   `net.karst.sentry.filter`.
+Each depends on `SentryCore` via a local SwiftPM path dependency
+(`Package.swift`'s `.package(path: "../SentryCore")`) — no Xcode package
+graph to resolve, just:
 
-## Build order once set up
+```sh
+cd KarstSentryStatus && swift build
+cd KarstSentryDNSProxy && swift build
+cd KarstSentryFilter && swift build
+```
 
-Build the App target (it depends on the extensions being present, but not
-necessarily built first) — Xcode resolves the SentryCore package
-automatically. Run on your own admin account first, not the monitored
-standard-user account: System Settings → General → Login Items &
-Extensions → Network Extensions should show both extensions after the
-app's first launch triggers `OSSystemExtensionRequest` activation
-(implicit the first time a provider's `startProxy`/`startFilter` is
-asked to run — if that doesn't happen automatically in your Xcode
-version's template, you may need an explicit
-`OSSystemExtensionRequest.activationRequest` call in the app's startup;
-not included here since the exact trigger point differs by whether Xcode
-scaffolds it into the Network Extension template already).
+These need the real `NetworkExtension`/`AppKit`/`SystemExtensions` SDKs,
+so they build only on macOS with Xcode installed — that's what CI
+verifies and `vm-mac` (Command Line Tools only) cannot.
+
+## What's still genuinely unverified
+
+Compiling and linking is not the same as working. None of the following
+has run on real hardware yet:
+
+- Whether `DNSProxyProvider`/`FilterDataProvider`'s exact override set and
+  verdict/completion-handler usage matches what `NEDNSProxyProvider`/
+  `NEFilterDataProvider` actually expect at runtime (comments in both
+  source files flag the specific uncertain calls).
+- Whether `SystemExtensionActivator`'s activation requests actually
+  succeed once a signed, notarized build exists — karst's own version of
+  this file needed two additional entitlements
+  (`com.apple.developer.networking.networkextension` *on the host app*,
+  not just the extensions; `com.apple.application-identifier`/
+  `com.apple.developer.team-identifier`) before `sendProviderMessage`-style
+  IPC worked, discovered only by testing on real hardware (karst#159).
+  `KarstSentryStatus/Status.entitlements` carries the same two forward as
+  a starting assumption, not something re-verified against these two
+  particular extension types yet.
+- The actual bundling/signing/packaging step: there is no
+  `scripts/build-macos-pkg.sh` equivalent here yet to stage each `.app`/
+  system-extension bundle with its `Info.plist`/entitlements and codesign
+  it — that's the next real gap once CI confirms these four packages
+  compile cleanly.
 
 ## Enrollment and config
 
@@ -118,13 +143,12 @@ app has run at least once (so the container exists):
 
 A `.pkg` installer that writes this file as part of installation (so the
 parent doing the install types it once, not via Terminal on the actual
-monitored account) is the real deployment path — not built yet; `pkgbuild`
-with a postinstall script that `defaults write`s or copies this JSON into
-place is the standard shape.
+monitored account) is the real deployment path — not built yet.
 
 ## Installing under the monitored (standard-user) account
 
-Once verified working under your own admin account:
+Once a signed build exists and activation has been verified on real
+hardware under your own admin account:
 
 1. Have the admin account install the signed `.app` into `/Applications`
    and approve the Network Extensions in System Settings (requires admin
@@ -132,7 +156,8 @@ Once verified working under your own admin account:
    monitored account, which is the point).
 2. Log into the monitored standard-user account and confirm the menu bar
    icon appears and the extensions show as active under System Settings
-   (visible, as intended — see `StatusView.swift`).
+   (visible, as intended — see `KarstSentryStatus/AppDelegate.swift`'s
+   menu).
 3. From that same standard-user session, try toggling the Network
    Extension off in System Settings — it should demand admin
    authentication and fail without it. That's the actual test of the

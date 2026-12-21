@@ -1,0 +1,25 @@
+name: macOS KarstSentryFilter (Swift)
+
+# Mirrors karst-net/karst's .github/workflows/macos-packettunnel-swift-build.yml,
+# same as macos-sentrydnsproxy-swift-build.yml's own copy of this comment --
+# a NEFilterDataProvider System Extension package, same unverified-until-CI
+# situation as that one.
+
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - 'client/KarstSentryFilter/**'
+      - 'client/SentryCore/**'
+      - '.github/workflows/macos-sentryfilter-swift-build.yml'
+
+jobs:
+  build:
+    name: swift build
+    runs-on: macos-15
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - run: swift --version
+      - run: swift build --product KarstSentryFilter
+        working-directory: client/KarstSentryFilter

@@ -35,14 +35,21 @@ part of what makes it defensible.
 - `collector/` — the receiving service (Go). Accepts batched activity
   reports over HTTPS from enrolled devices, stores them, and serves an
   administrator-only dashboard. See [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md).
-- `client/` — the on-device agent (Swift, macOS). Two Network Extensions
-  (a DNS proxy, a flow-level content filter) plus a visible menu bar app.
-  Not buildable outside Xcode on macOS; see `client/README.md`.
+- `client/` — the on-device agent (Swift, macOS), as four plain SwiftPM
+  packages (no Xcode project): two Network Extensions (a DNS proxy, a
+  flow-level content filter), a visible menu bar host app, and a shared
+  `SentryCore` library. See `client/README.md`.
 - `deploy/` — Nomad job spec and Caddy config for running the collector.
 - `docs/` — architecture and threat model.
 
 ## Status of this prototype
 
 - `collector/`: builds and has tests (`cd collector && go test ./...`).
-- `client/`: source and project structure written, not yet built — needs
-  finishing in Xcode with a real Apple Developer signing identity, on a Mac.
+- `client/SentryCore`: builds and has tests, verified both on a real Mac
+  and in CI.
+- `client/KarstSentryStatus`, `client/KarstSentryDNSProxy`,
+  `client/KarstSentryFilter`: compile as plain SwiftPM packages, verified
+  by `.github/workflows/macos-*-swift-build.yml` on GitHub's macOS
+  runners — not yet run on real hardware, not yet signed/notarized/
+  packaged into an installable `.app`. See `client/README.md`'s "What's
+  still genuinely unverified".

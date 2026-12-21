@@ -2,7 +2,7 @@
 // Copyright the karst-sentry contributors.
 
 /// The App Group identifier shared by all three targets (App,
-/// DNSProxyExtension, FilterExtension). Must exactly match what's
+/// KarstSentryDNSProxy, KarstSentryFilter). Must exactly match what's
 /// configured in each target's Signing & Capabilities in Xcode -- see
 /// client/README.md. Defined once here, in the package all three targets
 /// already depend on, so it can't drift between them.
