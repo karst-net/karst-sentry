@@ -1,4 +1,4 @@
-// swift-tools-version:5.9
+// swift-tools-version:5.10
 // SPDX-License-Identifier: MIT OR Apache-2.0
 // Copyright the karst-sentry contributors.
 //
@@ -23,6 +23,12 @@
 // writeDatagrams -- the actual, current API shape, confirmed by that same
 // CI run -- are marked unavailable before macOS 15. No older-OS fallback
 // is worth writing for a brand-new prototype package.
+//
+// tools-version 5.10, not 5.9 like the other three packages here:
+// PackageDescription's SupportedPlatform.MacOSVersion didn't gain `.v15`
+// until 5.10 (CI: "'v15' is unavailable" against 5.9's manifest API) --
+// still below 6.0, so this doesn't also default targets to Swift 6's
+// stricter concurrency checking the way bumping to 6.0 would have.
 
 import PackageDescription
 
