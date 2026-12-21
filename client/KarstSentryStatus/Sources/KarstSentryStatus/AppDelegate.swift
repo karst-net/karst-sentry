@@ -47,6 +47,21 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 switch result {
                 case .success(let outcome):
                     os_log("activation request for %{public}@ finished: %{public}@", log: Self.log, type: .info, identifier, String(describing: outcome))
+                    // Activation alone leaves the extension loaded and
+                    // trusted but idle -- confirmed on real hardware
+                    // (2026-12-21): `systemextensionsctl list` showed
+                    // `[activated enabled]` with no provider process ever
+                    // running, because nothing had told the OS to route
+                    // DNS queries/flows to it yet. That is a separate
+                    // configuration object per provider type.
+                    switch identifier {
+                    case "net.karst.sentry.dnsproxy":
+                        NetworkExtensionConfigurator.ensureDNSProxyEnabled(providerBundleIdentifier: identifier)
+                    case "net.karst.sentry.filter":
+                        NetworkExtensionConfigurator.ensureFilterEnabled()
+                    default:
+                        break
+                    }
                 case .failure(let error):
                     os_log("activation request for %{public}@ failed: %{public}@", log: Self.log, type: .error, identifier, String(describing: error))
                 }

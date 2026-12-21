@@ -19,9 +19,24 @@ import SystemExtensions
 /// once, and either an MDM profile pre-approves the request or the user
 /// clicks through the resulting System Settings prompt.
 final class SystemExtensionActivator: NSObject, OSSystemExtensionRequestDelegate {
-    /// Held for the request's lifetime -- `OSSystemExtensionManager` does
-    /// not retain its delegate.
-    private static var current: SystemExtensionActivator?
+    /// Held for each request's lifetime -- `OSSystemExtensionManager` does
+    /// not retain its delegate. A single `static var current: ...?` (this
+    /// file's original shape, copied from karst-net/karst where only one
+    /// identifier is ever activated at a time) silently drops an
+    /// in-flight request here: `AppDelegate` activates two identifiers
+    /// back to back, so the second `activate()` call overwrote the first
+    /// activator before its delegate callbacks fired, deallocating it.
+    /// Found on real hardware (2026-12-21): the DNS proxy extension
+    /// activated first, then the filter's `activate()` call immediately
+    /// followed -- the DNS proxy's activator got no `didFinishWithResult`/
+    /// `didFailWithError` and, since it already had an older version
+    /// installed, never answered the required
+    /// `actionForReplacingExtension` either, so the replace silently never
+    /// happened at all (`systemextensionsctl list` kept showing the old
+    /// build's version indefinitely). An array keyed by reference identity
+    /// keeps every concurrently in-flight activator alive until its own
+    /// request resolves.
+    private static var pending: [SystemExtensionActivator] = []
 
     private let completion: (Result<OSSystemExtensionRequest.Result, Error>) -> Void
 
@@ -38,7 +53,7 @@ final class SystemExtensionActivator: NSObject, OSSystemExtensionRequestDelegate
         completion: @escaping (Result<OSSystemExtensionRequest.Result, Error>) -> Void
     ) {
         let activator = SystemExtensionActivator(completion: completion)
-        current = activator
+        pending.append(activator)
         let request = OSSystemExtensionRequest.activationRequest(
             forExtensionWithIdentifier: extensionIdentifier,
             queue: .main
@@ -47,17 +62,21 @@ final class SystemExtensionActivator: NSObject, OSSystemExtensionRequestDelegate
         OSSystemExtensionManager.shared.submitRequest(request)
     }
 
+    private func clearPending() {
+        Self.pending.removeAll { $0 === self }
+    }
+
     func request(
         _ request: OSSystemExtensionRequest,
         didFinishWithResult result: OSSystemExtensionRequest.Result
     ) {
         completion(.success(result))
-        Self.current = nil
+        clearPending()
     }
 
     func request(_ request: OSSystemExtensionRequest, didFailWithError error: Error) {
         completion(.failure(error))
-        Self.current = nil
+        clearPending()
     }
 
     /// Fires once macOS is waiting on the user (or an MDM profile) to
