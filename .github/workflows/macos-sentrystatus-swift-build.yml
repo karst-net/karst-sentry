@@ -2,10 +2,9 @@ name: macOS KarstSentryStatus (Swift)
 
 # Mirrors karst-net/karst's .github/workflows/macos-status-swift-build.yml.
 # AppKit/SystemExtensions-dependent (NSStatusItem, OSSystemExtensionRequest),
-# so unlike SentryCore's this needs the real macOS SDK a GitHub-hosted
-# macos-15 runner carries and `vm-mac` (Command Line Tools only) does not --
-# this workflow is the only place this package's compile correctness has
-# been checked at all.
+# which turned out not to need full Xcode after all: `vm-mac` (Command Line
+# Tools only) builds this package clean too, per client/README.md. This
+# workflow remains the only place it's been codesigned, though.
 
 on:
   workflow_dispatch:
@@ -20,8 +19,49 @@ jobs:
     name: swift build
     runs-on: macos-15
     timeout-minutes: 15
+    env:
+      APPLE_CERT_P12: ${{ secrets.APPLE_CERT_P12 }}
     steps:
       - uses: actions/checkout@v4
       - run: swift --version
       - run: swift build --product KarstSentryStatus
+        working-directory: client/KarstSentryStatus
+
+      # Same throwaway-keychain reasoning as karst-net/karst's own
+      # .github/workflows/deliverables.yml, and as
+      # macos-sentrydnsproxy-swift-build.yml's own copy of this step.
+      - name: Import signing certificates
+        if: ${{ env.APPLE_CERT_P12 != '' }}
+        env:
+          APPLE_CERT_PASSWORD: ${{ secrets.APPLE_CERT_PASSWORD }}
+        run: |
+          keychain="$RUNNER_TEMP/karst-sentry-signing.keychain-db"
+          password="$(openssl rand -base64 24)"
+          security create-keychain -p "$password" "$keychain"
+          security set-keychain-settings -lut 3600 "$keychain"
+          security unlock-keychain -p "$password" "$keychain"
+          echo "$APPLE_CERT_P12" | base64 --decode > "$RUNNER_TEMP/certs.p12"
+          security import "$RUNNER_TEMP/certs.p12" -k "$keychain" \
+            -P "$APPLE_CERT_PASSWORD" -T /usr/bin/codesign
+          security set-key-partition-list -S apple-tool:,apple: -s -k "$password" "$keychain"
+          security list-keychains -d user -s "$keychain" $(security list-keychains -d user | tr -d '"')
+          rm -f "$RUNNER_TEMP/certs.p12"
+          security find-identity -v -p codesigning "$keychain"
+
+      # Only proves the certificate, keychain and entitlements XML are real
+      # and codesign accepts them, same caveat as the two extensions'
+      # workflows' own copy of this comment -- net.karst.sentry.status was
+      # never registered in the Developer portal, so the entitlements this
+      # file declares are not actually granted yet.
+      - name: Codesign
+        if: ${{ env.APPLE_CERT_P12 != '' }}
+        run: |
+          identity="$(security find-identity -v -p codesigning "$RUNNER_TEMP/karst-sentry-signing.keychain-db" \
+            | grep 'Developer ID Application' | head -1 | sed 's/.*"\(.*\)"/\1/')"
+          codesign --keychain "$RUNNER_TEMP/karst-sentry-signing.keychain-db" \
+            --sign "$identity" --options runtime --timestamp --force \
+            --entitlements Status.entitlements \
+            .build/debug/KarstSentryStatus
+          codesign --verify --strict --verbose=2 .build/debug/KarstSentryStatus
+          codesign -d --entitlements - .build/debug/KarstSentryStatus
         working-directory: client/KarstSentryStatus

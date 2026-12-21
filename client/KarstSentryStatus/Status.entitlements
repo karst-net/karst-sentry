@@ -17,9 +17,9 @@
   independently re-verified against karst-sentry's own two extension
   types yet.
 
-  TEAMID is a literal placeholder, as in the extensions' own
-  entitlements files — replace both occurrences with your real Apple
-  Developer Team ID before signing.
+  Carries the real team ID below, as the extensions' own entitlements
+  files do — not a secret, since karst's own public repo already
+  carries it.
 -->
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
@@ -36,8 +36,8 @@
         <string>group.net.karst.sentry</string>
     </array>
     <key>com.apple.application-identifier</key>
-    <string>TEAMID.net.karst.sentry.status</string>
+    <string>WJ3MJC4KV7.net.karst.sentry.status</string>
     <key>com.apple.developer.team-identifier</key>
-    <string>TEAMID</string>
+    <string>WJ3MJC4KV7</string>
 </dict>
 </plist>

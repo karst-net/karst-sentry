@@ -19,8 +19,53 @@ jobs:
     name: swift build
     runs-on: macos-15
     timeout-minutes: 15
+    env:
+      APPLE_CERT_P12: ${{ secrets.APPLE_CERT_P12 }}
     steps:
       - uses: actions/checkout@v4
       - run: swift --version
       - run: swift build --product KarstSentryDNSProxy
+        working-directory: client/KarstSentryDNSProxy
+
+      # Same throwaway-keychain reasoning as karst-net/karst's own
+      # .github/workflows/deliverables.yml: a dedicated keychain, deleted
+      # with the runner, keeps the certificate reachable only where it's
+      # used, not for the whole job via the login keychain.
+      - name: Import signing certificates
+        if: ${{ env.APPLE_CERT_P12 != '' }}
+        env:
+          APPLE_CERT_PASSWORD: ${{ secrets.APPLE_CERT_PASSWORD }}
+        run: |
+          keychain="$RUNNER_TEMP/karst-sentry-signing.keychain-db"
+          password="$(openssl rand -base64 24)"
+          security create-keychain -p "$password" "$keychain"
+          security set-keychain-settings -lut 3600 "$keychain"
+          security unlock-keychain -p "$password" "$keychain"
+          echo "$APPLE_CERT_P12" | base64 --decode > "$RUNNER_TEMP/certs.p12"
+          security import "$RUNNER_TEMP/certs.p12" -k "$keychain" \
+            -P "$APPLE_CERT_PASSWORD" -T /usr/bin/codesign
+          security set-key-partition-list -S apple-tool:,apple: -s -k "$password" "$keychain"
+          security list-keychains -d user -s "$keychain" $(security list-keychains -d user | tr -d '"')
+          rm -f "$RUNNER_TEMP/certs.p12"
+          security find-identity -v -p codesigning "$keychain"
+
+      # Only proves the certificate, keychain and entitlements XML are real
+      # and codesign accepts them. `com.apple.developer.networking.
+      # networkextension` for net.karst.sentry.dnsproxy still is not an
+      # entitlement Apple has actually granted (that App ID was never
+      # registered in the Developer portal) -- see DNSProxy.entitlements'
+      # own header comment. A signed-but-unauthorized bundle is still what
+      # this step produces, same as karst's own build-macos-pkg.sh notes for
+      # itself pending its App ID/profile.
+      - name: Codesign
+        if: ${{ env.APPLE_CERT_P12 != '' }}
+        run: |
+          identity="$(security find-identity -v -p codesigning "$RUNNER_TEMP/karst-sentry-signing.keychain-db" \
+            | grep 'Developer ID Application' | head -1 | sed 's/.*"\(.*\)"/\1/')"
+          codesign --keychain "$RUNNER_TEMP/karst-sentry-signing.keychain-db" \
+            --sign "$identity" --options runtime --timestamp --force \
+            --entitlements DNSProxy.entitlements \
+            .build/debug/KarstSentryDNSProxy
+          codesign --verify --strict --verbose=2 .build/debug/KarstSentryDNSProxy
+          codesign -d --entitlements - .build/debug/KarstSentryDNSProxy
         working-directory: client/KarstSentryDNSProxy

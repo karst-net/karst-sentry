@@ -4,12 +4,12 @@
   Copyright the karst-sentry contributors.
 
   Template — see client/KarstSentryDNSProxy/DNSProxy.entitlements'
-  header comment, which applies here unchanged: replace both TEAMID
-  occurrences with your real Apple Developer Team ID before signing.
-  `content-filter-provider-systemextension` is the Content Filter Data
-  Provider's entitlement array value for a System-Extension hosting
-  shape (as opposed to the legacy app-extension `content-filter-provider`
-  value).
+  header comment, which applies here unchanged, including the real
+  team ID below (not a secret — karst's own public repo already
+  carries it). `content-filter-provider-systemextension` is the
+  Content Filter Data Provider's entitlement array value for a
+  System-Extension hosting shape (as opposed to the legacy
+  app-extension `content-filter-provider` value).
 -->
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
@@ -23,8 +23,8 @@
         <string>group.net.karst.sentry</string>
     </array>
     <key>com.apple.application-identifier</key>
-    <string>TEAMID.net.karst.sentry.filter</string>
+    <string>WJ3MJC4KV7.net.karst.sentry.filter</string>
     <key>com.apple.developer.team-identifier</key>
-    <string>TEAMID</string>
+    <string>WJ3MJC4KV7</string>
 </dict>
 </plist>
