@@ -64,15 +64,16 @@ final class FilterDataProvider: NEFilterDataProvider {
         tallies[ObjectIdentifier(flow)] = FlowTally(remoteIP: "\(host)", port: Int(port.rawValue), proto: proto)
         lock.unlock()
 
-        // No arguments on macOS (CI: "argument passed to call that takes
-        // no arguments" against the withDataSize:peekBytes: form this
-        // first tried) -- unlike iOS, where that overload exists to let a
-        // provider peek at a flow's first bytes before deciding, macOS's
-        // NEFilterNewFlowVerdict.needRules() takes none; this still
-        // achieves the same purpose here: "let data through but keep
-        // calling handleInboundData/handleOutboundData so this can tally
-        // it," not to inspect or hold up the connection.
-        return .needRules()
+        // needRules doesn't exist on macOS at all, in either form (CI:
+        // "'needRules()' is unavailable in macOS", after the
+        // withDataSize:peekBytes: form first tried failed the same way).
+        // That's an iOS-only opt-in for a mobile/battery-constrained
+        // provider that would otherwise not receive handleInboundData/
+        // handleOutboundData for flows it hasn't asked to inspect; macOS
+        // has no such opt-in because it has no such constraint -- a
+        // flow this returns .allow() for still gets those calls, which
+        // is exactly what this provider needs to tally bytes.
+        return .allow()
     }
 
     override func handleInboundData(from flow: NEFilterFlow, readBytesStartOffset offset: Int, readBytes: Data) -> NEFilterDataVerdict {
