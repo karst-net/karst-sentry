@@ -15,8 +15,8 @@ variable "node_name" {
 
 variable "data_dir" {
   type        = string
-  default     = "/home/adrian/code/clara/deploy/state"
-  description = "Host directory holding karst-sentry.db. Created if absent; must persist across job restarts."
+  default     = "/opt/karst-sentry/data"
+  description = "Host directory (on var.node_name, not this repo's checkout) holding karst-sentry.db. Created if absent; must persist across job restarts."
 }
 
 variable "collector_image" {
@@ -58,12 +58,6 @@ job "karst-sentry" {
   group "collector" {
     count = 1
 
-    volume "data" {
-      type      = "host"
-      source    = "karst-sentry-data"
-      read_only = false
-    }
-
     network {
       port "http" {
         static = var.listen_port
@@ -73,24 +67,22 @@ job "karst-sentry" {
     task "collector" {
       driver = "docker"
 
-      volume_mount {
-        volume      = "data"
-        destination = "/data"
-      }
-
-      # network_mode (not "networks" -- that's not a real docker-driver
-      # config key) joins the pre-created karst-sentry network, matching
-      # how karst.nomad.hcl's own control/keycloak/console tasks join the
-      # karst network. network_aliases lets anything else on this same
-      # network reach it by name; the static host port above is what lets
-      # something on a *different* network (e.g. the existing Caddy job)
-      # reach it -- see deploy/Caddyfile.snippet for why that can't just
-      # be "localhost".
+      # A direct Docker bind-mount via the driver's own `volumes` config,
+      # not a Nomad-level `volume "data" { type = "host" ... }` block:
+      # that mechanism requires the target the (real, shared) Nomad
+      # client registers a matching `host_volume` in its own agent
+      # config first, which would mean editing /etc/nomad.d/nomad.hcl on
+      # shannon and restarting its Nomad agent -- a live member of the
+      # real cluster, currently running the actual `karst` job. The
+      # docker plugin stanza there already has `volumes { enabled =
+      # true }`, so a plain bind-mount works without touching that
+      # agent's config or restarting it at all.
       config {
         image           = var.collector_image
         ports           = ["http"]
         network_mode    = var.docker_network
         network_aliases = ["karst-sentry-collector"]
+        volumes         = ["${var.data_dir}:/data"]
       }
 
       env {
@@ -106,8 +98,16 @@ job "karst-sentry" {
       }
 
       service {
-        name = "karst-sentry-collector"
-        port = "http"
+        # Nomad's own native service discovery, not Consul: karst's own
+        # job (karst-deploy-rc*/karst.nomad.hcl) has no `service` stanza
+        # at all, precisely because this cluster doesn't run Consul --
+        # without `provider = "nomad"`, Nomad defaults a `service` block
+        # to Consul and adds an implicit `${attr.consul.version}`
+        # placement constraint, which `nomad job plan` confirmed fails
+        # outright on every node here ("1 nodes excluded by filter").
+        provider = "nomad"
+        name     = "karst-sentry-collector"
+        port     = "http"
 
         check {
           type     = "http"

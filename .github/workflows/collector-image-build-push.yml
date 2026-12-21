@@ -1,0 +1,43 @@
+name: collector image build/push
+
+# Builds and publishes the collector's container image to GHCR, in the
+# same registry/namespace karst-net/karst's own
+# .github/workflows/deliverables.yml uses (ghcr.io/karst-net/*) --
+# simpler than that pipeline on purpose: single architecture
+# (linux/amd64, matching shannon), no cosign signing, and triggered on
+# every push to main rather than only on a tag. This is a prototype's
+# collector, not a release artifact other people install; add signing
+# and multi-arch if that ever changes.
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'collector/**'
+      - '.github/workflows/collector-image-build-push.yml'
+  workflow_dispatch:
+
+jobs:
+  build-and-push:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: docker/setup-buildx-action@v3
+      - name: Log in to GitHub Container Registry
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Build and push collector image
+        uses: docker/build-push-action@v6
+        with:
+          context: collector
+          push: true
+          tags: |
+            ghcr.io/karst-net/karst-sentry-collector:latest
+            ghcr.io/karst-net/karst-sentry-collector:sha-${{ github.sha }}
+          platforms: linux/amd64
