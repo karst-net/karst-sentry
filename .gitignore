@@ -9,6 +9,5 @@
 *.xcodeproj/project.xcworkspace/xcuserdata/
 .swiftpm/
 
-# Local deploy state
-/deploy/state/
+# Local deploy secrets
 /deploy/secrets.vars.hcl
