@@ -36,7 +36,8 @@ final class DNSProxyProvider: NEDNSProxyProvider {
     private var dnsQueue: DurableQueue<DNSRecord>?
 
     override func startProxy(options: [String: Any]?, completionHandler: @escaping (Error?) -> Void) {
-        dnsQueue = SharedStorage.dnsQueue(appGroup: appGroupIdentifier)
+        SharedStorage.ensurePrivilegedDirectory()
+        dnsQueue = SharedStorage.dnsQueue()
         completionHandler(nil)
     }
 

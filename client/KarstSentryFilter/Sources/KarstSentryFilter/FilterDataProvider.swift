@@ -38,7 +38,8 @@ final class FilterDataProvider: NEFilterDataProvider {
     }
 
     override func startFilter(completionHandler: @escaping (Error?) -> Void) {
-        flowQueue = SharedStorage.flowQueue(appGroup: appGroupIdentifier)
+        SharedStorage.ensurePrivilegedDirectory()
+        flowQueue = SharedStorage.flowQueue()
         completionHandler(nil)
     }
 

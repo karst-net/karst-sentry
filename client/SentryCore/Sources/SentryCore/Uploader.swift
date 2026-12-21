@@ -30,12 +30,22 @@ public enum UploaderError: Error {
 public final class Uploader {
     private let config: UploaderConfig
     private let queue: DurableQueue<VisitEvent>
+    private let reportedLog: DurableQueue<VisitEvent>?
+    private let reportedLogCap: Int
     private let session: URLSession
     private let encoder = JSONEncoder()
 
-    public init(config: UploaderConfig, queue: DurableQueue<VisitEvent>, session: URLSession = .shared) {
+    public init(
+        config: UploaderConfig,
+        queue: DurableQueue<VisitEvent>,
+        reportedLog: DurableQueue<VisitEvent>? = nil,
+        reportedLogCap: Int = 200,
+        session: URLSession = .shared
+    ) {
         self.config = config
         self.queue = queue
+        self.reportedLog = reportedLog
+        self.reportedLogCap = reportedLogCap
         self.session = session
     }
 
@@ -66,6 +76,19 @@ public final class Uploader {
         }
 
         try queue.removeFirst(events.count)
+        // Best-effort mirror of what was just confirmed uploaded, into a
+        // capped, world-readable log purely for `KarstSentryStatus`'s
+        // "Recent activity" menu -- never worth failing an otherwise
+        // successful upload over.
+        try? reportedLog?.appendCapped(events, maxCount: reportedLogCap)
         return events.count
     }
 }
+
+/// Internally thread-safe (`DurableQueue`'s own `NSLock`, `URLSession`'s
+/// own concurrency contract) even though nothing here proves it to the
+/// compiler -- same posture as `KarstSentryDNSProxy`'s
+/// `UncheckedSendableBox`, needed so `KarstSentryFilter`'s
+/// `ReportingTimer` can capture an `Uploader` into a `Task { }` under
+/// Swift 6 strict concurrency.
+extension Uploader: @unchecked Sendable {}
