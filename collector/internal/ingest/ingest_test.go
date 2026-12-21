@@ -120,6 +120,31 @@ func TestIngestAcceptsGzipBody(t *testing.T) {
 	}
 }
 
+func TestIngestRejectsOversizedBody(t *testing.T) {
+	s := testStore(t)
+	id, token, err := s.CreateDevice("laptop")
+	if err != nil {
+		t.Fatalf("CreateDevice: %v", err)
+	}
+	handler := Handler(s, testLogger())
+
+	// Must be valid NDJSON, repeated past the limit -- a body that's merely
+	// long but syntactically invalid (e.g. "aaaa...") fails fast on the
+	// first bad character well before the decoder ever reads enough bytes
+	// to trip MaxBytesReader, which would test JSON validation, not the
+	// size cap this test is actually for.
+	line := `{"ts":1700000000,"remote_ip":"93.184.216.34","port":443,"proto":"TCP","bytes_in":1,"bytes_out":1,"duration_ms":1}` + "\n"
+	oversized := strings.Repeat(line, maxRequestBytes/len(line)+2)
+	req := httptest.NewRequest(http.MethodPost, "/v1/devices/"+id+"/events", strings.NewReader(oversized))
+	req.Header.Set("Authorization", "Bearer "+token)
+	rec := httptest.NewRecorder()
+	handler.ServeHTTP(rec, req)
+
+	if rec.Code != http.StatusRequestEntityTooLarge {
+		t.Fatalf("expected 413 for an oversized body, got %d: %s", rec.Code, rec.Body.String())
+	}
+}
+
 func TestIngestRejectsMissingRequiredField(t *testing.T) {
 	s := testStore(t)
 	id, token, err := s.CreateDevice("laptop")

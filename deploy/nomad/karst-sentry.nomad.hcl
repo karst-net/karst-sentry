@@ -65,9 +65,7 @@ job "karst-sentry" {
     }
 
     network {
-      mode = "bridge"
       port "http" {
-        to     = var.listen_port
         static = var.listen_port
       }
     }
@@ -80,22 +78,43 @@ job "karst-sentry" {
         destination = "/data"
       }
 
+      # network_mode (not "networks" -- that's not a real docker-driver
+      # config key) joins the pre-created karst-sentry network, matching
+      # how karst.nomad.hcl's own control/keycloak/console tasks join the
+      # karst network. network_aliases lets anything else on this same
+      # network reach it by name; the static host port above is what lets
+      # something on a *different* network (e.g. the existing Caddy job)
+      # reach it -- see deploy/Caddyfile.snippet for why that can't just
+      # be "localhost".
       config {
-        image    = var.collector_image
-        ports    = ["http"]
-        networks = [var.docker_network]
+        image           = var.collector_image
+        ports           = ["http"]
+        network_mode    = var.docker_network
+        network_aliases = ["karst-sentry-collector"]
       }
 
       env {
-        KARST_SENTRY_LISTEN_ADDR  = ":${var.listen_port}"
-        KARST_SENTRY_SQLITE_PATH  = "/data/karst-sentry.db"
-        KARST_SENTRY_ADMIN_USER   = var.admin_user
-        KARST_SENTRY_ADMIN_PASS   = var.admin_pass
+        KARST_SENTRY_LISTEN_ADDR = ":${var.listen_port}"
+        KARST_SENTRY_SQLITE_PATH = "/data/karst-sentry.db"
+        KARST_SENTRY_ADMIN_USER  = var.admin_user
+        KARST_SENTRY_ADMIN_PASS  = var.admin_pass
       }
 
       resources {
         cpu    = 200
         memory = 128
+      }
+
+      service {
+        name = "karst-sentry-collector"
+        port = "http"
+
+        check {
+          type     = "http"
+          path     = "/healthz"
+          interval = "30s"
+          timeout  = "5s"
+        }
       }
     }
   }

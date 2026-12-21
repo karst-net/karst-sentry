@@ -6,7 +6,21 @@
 # pointing at shannon's external IP). Deliberately its own site block, on
 # its own hostname -- not added to whatever block already serves Karst's
 # console/control traffic.
+#
+# Not "localhost:8085": karst.nomad.hcl's own Caddy task runs with
+# network_mode = var.docker_network (the `karst` network) -- a container
+# on that network, not the host itself, so "localhost" from inside it
+# means Caddy's own container loopback, which the collector isn't bound
+# to. karst-sentry.nomad.hcl deliberately keeps the collector off that
+# network (its own `karst-sentry` network instead, per docs/ARCHITECTURE.md),
+# so the one thing that actually reaches it from a *different* Docker
+# network is the static host port it publishes. Point Caddy at shannon's
+# own real address on that port, not 127.0.0.1 -- a Tailscale (or plain
+# LAN) hostname/IP for the host itself works and is reachable from any
+# container with normal outbound networking, unlike a bare loopback
+# address, which is dependent on Docker bridge internals that vary by
+# network driver and aren't worth relying on here.
 
 sentry.example.com {
-	reverse_proxy localhost:8085
+	reverse_proxy shannon-host.example.internal:8085
 }

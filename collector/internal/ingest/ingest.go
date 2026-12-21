@@ -17,6 +17,20 @@ import (
 	"github.com/karst-net/karst-sentry/collector/internal/store"
 )
 
+const (
+	// maxRequestBytes caps the raw (possibly gzip-compressed) request
+	// body. Personal-scale deployments never send anything close to
+	// this; it exists so a misbehaving or malicious client can't make
+	// the collector buffer an unbounded amount of memory.
+	maxRequestBytes = 2 << 20 // 2 MiB
+
+	// maxDecompressedBytes caps the gzip output too, independent of
+	// maxRequestBytes -- a small gzip payload can still expand to a much
+	// larger decompressed size ("zip bomb"), so capping only the
+	// compressed side isn't enough on its own.
+	maxDecompressedBytes = 20 << 20 // 20 MiB
+)
+
 // eventWire is the JSON shape an agent sends, one object per line
 // (NDJSON), optionally gzip-compressed. device_id is taken from the URL
 // path, not trusted from the body.
@@ -53,7 +67,7 @@ func Handler(s *store.Store, logger *slog.Logger) http.Handler {
 			return
 		}
 
-		body := r.Body
+		body := io.Reader(http.MaxBytesReader(w, r.Body, maxRequestBytes))
 		if r.Header.Get("Content-Encoding") == "gzip" {
 			gz, err := gzip.NewReader(body)
 			if err != nil {
@@ -61,11 +75,16 @@ func Handler(s *store.Store, logger *slog.Logger) http.Handler {
 				return
 			}
 			defer gz.Close()
-			body = io.NopCloser(gz)
+			body = io.LimitReader(gz, maxDecompressedBytes)
 		}
 
 		events, err := decodeNDJSON(deviceID, body)
 		if err != nil {
+			var tooLarge *http.MaxBytesError
+			if errors.As(err, &tooLarge) {
+				http.Error(w, "request body too large", http.StatusRequestEntityTooLarge)
+				return
+			}
 			http.Error(w, "bad request body: "+err.Error(), http.StatusBadRequest)
 			return
 		}

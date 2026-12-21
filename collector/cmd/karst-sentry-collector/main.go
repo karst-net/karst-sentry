@@ -6,10 +6,15 @@
 package main
 
 import (
+	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"net/http"
 	"os"
+	"os/signal"
+	"syscall"
+	"time"
 
 	"github.com/karst-net/karst-sentry/collector/internal/dashboard"
 	"github.com/karst-net/karst-sentry/collector/internal/ingest"
@@ -36,13 +41,58 @@ func main() {
 	defer s.Close()
 
 	mux := http.NewServeMux()
+	// Unauthenticated and registered ahead of "/" on purpose: this is
+	// what deploy/nomad/karst-sentry.nomad.hcl's service check polls, and
+	// a health check that itself required the admin credential would be
+	// a strange thing to hand to Nomad.
+	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusOK)
+		w.Write([]byte("ok"))
+	})
 	mux.Handle("/v1/devices/", ingest.Handler(s, logger))
 	mux.Handle("/", dashboard.Handler(s, adminUser, adminPass))
 
-	logger.Info("karst-sentry-collector starting", "addr", listenAddr, "sqlite", sqlitePath)
-	if err := http.ListenAndServe(listenAddr, mux); err != nil {
-		logger.Error("server exited", "error", err)
-		os.Exit(1)
+	server := &http.Server{
+		Addr:    listenAddr,
+		Handler: mux,
+		// Personal-scale traffic, not a public-internet-facing API, but
+		// an http.Server with none of these set will hold a connection
+		// open indefinitely for a client that trickles bytes in slowly
+		// (or never sends a body at all) -- cheap to avoid.
+		ReadHeaderTimeout: 10 * time.Second,
+		ReadTimeout:       30 * time.Second,
+		WriteTimeout:      30 * time.Second,
+		IdleTimeout:       120 * time.Second,
+	}
+
+	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
+	defer stop()
+
+	serveErr := make(chan error, 1)
+	go func() {
+		logger.Info("karst-sentry-collector starting", "addr", listenAddr, "sqlite", sqlitePath)
+		serveErr <- server.ListenAndServe()
+	}()
+
+	select {
+	case err := <-serveErr:
+		if err != nil && !errors.Is(err, http.ErrServerClosed) {
+			logger.Error("server exited", "error", err)
+			os.Exit(1)
+		}
+	case <-ctx.Done():
+		// Nomad sends SIGTERM on stop/deploy/restart and then waits a
+		// grace period before SIGKILL; shutting down cleanly here means
+		// an in-flight ingest POST finishes rather than getting cut off
+		// mid-write.
+		stop()
+		logger.Info("shutting down")
+		shutdownCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		if err := server.Shutdown(shutdownCtx); err != nil {
+			logger.Error("graceful shutdown failed", "error", err)
+			os.Exit(1)
+		}
 	}
 }
 
