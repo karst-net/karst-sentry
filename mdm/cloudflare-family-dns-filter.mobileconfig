@@ -1,0 +1,92 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+  SPDX-License-Identifier: MIT OR Apache-2.0
+  Copyright the karst-sentry contributors.
+
+  Sample macOS configuration profile: a managed DNS Settings payload
+  pointing every DNS query at Cloudflare's "for Families" resolver,
+  which blocks malware and adult content by category — the same kind
+  of category-based blocking a Cloudflare Gateway/WARP policy would
+  have done, without karst-sentry needing to curate or maintain any
+  blocklist of its own. See mdm/README.md for why this exists, why
+  YouTube needs no special exception under this specific resolver, and
+  how this relates to (and doesn't replace) karst-sentry's own DNS
+  proxy/filter extensions, which only observe and report, never block.
+
+  This file ships with placeholder PayloadUUID/PayloadIdentifier values
+  — regenerate both (`uuidgen`) before deploying to any real device.
+  Two profiles sharing a PayloadUUID can silently fail to both install,
+  or one can overwrite the other, depending on the MDM.
+-->
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>PayloadContent</key>
+	<array>
+		<dict>
+			<key>PayloadType</key>
+			<string>com.apple.dnsSettings.managed</string>
+			<key>PayloadVersion</key>
+			<integer>1</integer>
+			<key>PayloadIdentifier</key>
+			<string>net.karst.sentry.mdm.dns-family-filter.dns</string>
+			<key>PayloadUUID</key>
+			<string>00000000-0000-0000-0000-000000000001</string>
+			<key>PayloadDisplayName</key>
+			<string>Cloudflare Family DNS</string>
+			<key>PayloadDescription</key>
+			<string>Routes all DNS queries through Cloudflare's "for Families" resolver (1.1.1.3), which blocks malware and adult-content domains by category.</string>
+			<key>DNSSettings</key>
+			<dict>
+				<key>DNSProtocol</key>
+				<string>HTTPS</string>
+				<key>ServerURL</key>
+				<string>https://family.cloudflare-dns.com/dns-query</string>
+				<!--
+				  No `SupplementalMatchDomains` key: omitting it makes
+				  this a *default* (global) DNS configuration, applied
+				  to every query, not a split-DNS configuration scoped
+				  to specific domains. That's deliberate — the old
+				  Cloudflare VPN setup filtered everything by default
+				  too, not an allow-listed subset.
+				-->
+				<key>ServerAddresses</key>
+				<array>
+					<string>1.1.1.3</string>
+					<string>1.0.0.3</string>
+					<string>2606:4700:4700::1113</string>
+					<string>2606:4700:4700::1003</string>
+				</array>
+			</dict>
+		</dict>
+	</array>
+	<key>PayloadDisplayName</key>
+	<string>karst-sentry: Cloudflare Family DNS Filter</string>
+	<key>PayloadDescription</key>
+	<string>Content filtering via Cloudflare's "for Families" DNS resolver, replacing the previous Cloudflare VPN-based filter. Does not affect YouTube: this resolver only blocks malware and adult-content categories.</string>
+	<key>PayloadIdentifier</key>
+	<string>net.karst.sentry.mdm.dns-family-filter</string>
+	<key>PayloadOrganization</key>
+	<string>karst-sentry</string>
+	<!--
+	  Without this, a standard (non-admin) user with the local profile
+	  password, or anyone with the MDM's own removal flow, can drop
+	  this profile and the filtering with it — same tamper-resistance
+	  goal as docs/THREAT-MODEL.md already states for the System
+	  Extensions, applied here too. Actually enforced only on a
+	  *supervised* Mac (ADE/DEP-enrolled); on an unsupervised Mac the
+	  profile can still be removed locally regardless of this key —
+	  see mdm/README.md.
+	-->
+	<key>PayloadRemovalDisallowed</key>
+	<true/>
+	<key>PayloadScope</key>
+	<string>System</string>
+	<key>PayloadType</key>
+	<string>Configuration</string>
+	<key>PayloadUUID</key>
+	<string>00000000-0000-0000-0000-000000000002</string>
+	<key>PayloadVersion</key>
+	<integer>1</integer>
+</dict>
+</plist>
