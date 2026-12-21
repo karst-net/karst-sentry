@@ -3,7 +3,7 @@
   SPDX-License-Identifier: MIT OR Apache-2.0
   Copyright the karst-sentry contributors.
 
-  Template -- see client/KarstSentryDNSProxy/DNSProxy.entitlements'
+  Template — see client/KarstSentryDNSProxy/DNSProxy.entitlements'
   header comment, which applies here unchanged: replace both TEAMID
   occurrences with your real Apple Developer Team ID before signing.
   `content-filter-provider-systemextension` is the Content Filter Data

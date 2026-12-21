@@ -3,7 +3,7 @@
   SPDX-License-Identifier: MIT OR Apache-2.0
   Copyright the karst-sentry contributors.
 
-  Template -- see client/KarstSentryDNSProxy/Info.plist's own header
+  Template — see client/KarstSentryDNSProxy/Info.plist's own header
   comment, which applies here unchanged except for the extension point
   itself: `com.apple.networkextension.filter-data` is the Content Filter
   Data Provider's extension point (as opposed to DNS Proxy's or Packet

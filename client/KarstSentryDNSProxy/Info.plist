@@ -6,20 +6,20 @@
   Template, modeled directly on karst-net/karst's
   packaging/macos/KarstPacketTunnel/Info.plist (which that file's own
   comment notes is itself a template, staged into the real bundle by a
-  packaging script -- no such script exists here yet; see client/README.md
+  packaging script — no such script exists here yet; see client/README.md
   for what finishing this on a real Mac still needs). "0.0.0" is a
   placeholder, never what actually ships.
 
   NSExtensionPrincipalClass names the class directly
   (`KarstSentryDNSProxy.DNSProxyProvider`) rather than Xcode's
   `$(PRODUCT_MODULE_NAME)` substitution, because this builds with plain
-  `swift build`, not through Xcode -- there is no build system here to
+  `swift build`, not through Xcode — there is no build system here to
   perform that substitution.
 
   Both NSExtension/NSExtensionPrincipalClass (the generic app-extension-
   point declaration) and NetworkExtension/NEProviderClasses (what sysextd
   itself validates for a System-Extension-hosted provider) are required,
-  per karst's own real-hardware lesson (karst#159) -- not duplicates of
+  per karst's own real-hardware lesson (karst#159) — not duplicates of
   each other, two different checks.
 -->
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
