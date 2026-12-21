@@ -99,15 +99,32 @@ These need the real `NetworkExtension`/`AppKit`/`SystemExtensions` SDKs,
 so they build only on macOS with Xcode installed — that's what CI
 verifies and `vm-mac` (Command Line Tools only) cannot.
 
+As of this writing, all four packages (`SentryCore`, `KarstSentryStatus`,
+`KarstSentryDNSProxy`, `KarstSentryFilter`) build cleanly in CI on a real
+macos-15 runner. Getting there corrected several real API mistakes no
+amount of local review caught — wrong types (`NWHostEndpoint` doesn't
+exist in this SDK; `NEAppProxyUDPFlow`/`NEFilterSocketFlow` use
+`Network.NWEndpoint` instead), wrong argument labels
+(`handleInboundDataComplete(for:)`, not `(from:)`), APIs that are
+iOS-only and don't exist on macOS at all
+(`NEFilterRemediationVerdict`, `NEFilterNewFlowVerdict.needRules`), a
+macOS-15 availability floor two packages didn't originally declare, and
+a couple of genuine Swift 6 strict-concurrency errors. See the git log
+for exactly what each one was and how it was found — that history is
+more informative than a summary here would be.
+
 ## What's still genuinely unverified
 
 Compiling and linking is not the same as working. None of the following
 has run on real hardware yet:
 
-- Whether `DNSProxyProvider`/`FilterDataProvider`'s exact override set and
-  verdict/completion-handler usage matches what `NEDNSProxyProvider`/
-  `NEFilterDataProvider` actually expect at runtime (comments in both
-  source files flag the specific uncertain calls).
+- Whether `DNSProxyProvider`/`FilterDataProvider`'s *runtime* behavior —
+  verdict timing, when each completion handler actually fires, whether
+  `.allow()` from `handleNewFlow` really does keep
+  `handleInboundData`/`handleOutboundData` coming the way the comment in
+  `FilterDataProvider.swift` assumes — matches what compiles. CI proves
+  the overrides and types are real; it can't run a provider inside the
+  OS's own NetworkExtension host process the way real traffic would.
 - Whether `SystemExtensionActivator`'s activation requests actually
   succeed once a signed, notarized build exists — karst's own version of
   this file needed two additional entitlements
@@ -121,7 +138,7 @@ has run on real hardware yet:
 - The actual bundling/signing/packaging step: there is no
   `scripts/build-macos-pkg.sh` equivalent here yet to stage each `.app`/
   system-extension bundle with its `Info.plist`/entitlements and codesign
-  it — that's the next real gap once CI confirms these four packages
+  it — that's the next real gap now that CI confirms these four packages
   compile cleanly.
 
 ## Enrollment and config
