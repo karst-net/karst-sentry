@@ -11,15 +11,18 @@ import SentryCore
 /// flow queue once the flow finishes -- always allowing the traffic
 /// through unmodified; this never drops or alters anything.
 ///
-/// IMPORTANT for whoever finishes this in Xcode: `NEFilterNewFlowVerdict`'s
-/// factory methods and the exact set/names of the `handle*` callbacks
-/// `NEFilterDataProvider` invokes (particularly whatever signals a flow is
-/// finished, so a `FlowRecord` can actually be emitted) have shifted
-/// across macOS SDK versions, and I can't compile this anywhere to pin
-/// the exact signatures down. Treat the structure here -- track-by-flow-
-/// identity, tally bytes, emit once on completion -- as the design to
-/// keep; treat every `NEFilter*` method name/signature as something to
-/// check against the SDK's current headers/autocomplete before trusting.
+/// Confirmed against the real macOS 15 SDK by
+/// .github/workflows/macos-sentryfilter-swift-build.yml (CI, not a local
+/// Xcode install): `NEFilterSocketFlow.remoteEndpoint` returns
+/// `Network.NWEndpoint` (the modern enum), not NetworkExtension's older
+/// `NWHostEndpoint` class -- an earlier version of this file cast to the
+/// latter and failed with "cannot find type 'NWHostEndpoint' in scope" /
+/// "has no member 'remoteEndpoint'" (the second a cascading diagnostic
+/// from the first, not a separate bug). `handleInboundDataComplete`/
+/// `handleOutboundDataComplete` return `NEFilterDataVerdict`, not
+/// `NEFilterRemediationVerdict` -- the latter doesn't exist on macOS at
+/// all ("'NEFilterRemediationVerdict' is unavailable in macOS"), which is
+/// an iOS-only remediation-UI concept with no macOS equivalent.
 final class FilterDataProvider: NEFilterDataProvider {
     private var flowQueue: DurableQueue<FlowRecord>?
     private var tallies: [ObjectIdentifier: FlowTally] = [:]
@@ -45,8 +48,8 @@ final class FilterDataProvider: NEFilterDataProvider {
 
     override func handleNewFlow(_ flow: NEFilterFlow) -> NEFilterNewFlowVerdict {
         guard let socketFlow = flow as? NEFilterSocketFlow,
-              let remote = socketFlow.remoteEndpoint as? NWHostEndpoint,
-              let port = Int(remote.port) else {
+              let remote = socketFlow.remoteFlowEndpoint,
+              case let .hostPort(host, port) = remote else {
             return .allow()
         }
 
@@ -58,14 +61,19 @@ final class FilterDataProvider: NEFilterDataProvider {
         }
 
         lock.lock()
-        tallies[ObjectIdentifier(flow)] = FlowTally(remoteIP: remote.hostname, port: port, proto: proto)
+        tallies[ObjectIdentifier(flow)] = FlowTally(remoteIP: "\(host)", port: Int(port.rawValue), proto: proto)
         lock.unlock()
 
-        // .needRules(withDataSize:peekBytes:) below is the shape I'm least
-        // sure of across SDK versions -- its purpose is "let data through
-        // but keep calling handleInboundData/handleOutboundData so we can
-        // tally it," not to inspect or hold up the connection.
-        return .needRules(withDataSize: 0, peekBytes: 0)
+        // needRules doesn't exist on macOS at all, in either form (CI:
+        // "'needRules()' is unavailable in macOS", after the
+        // withDataSize:peekBytes: form first tried failed the same way).
+        // That's an iOS-only opt-in for a mobile/battery-constrained
+        // provider that would otherwise not receive handleInboundData/
+        // handleOutboundData for flows it hasn't asked to inspect; macOS
+        // has no such opt-in because it has no such constraint -- a
+        // flow this returns .allow() for still gets those calls, which
+        // is exactly what this provider needs to tally bytes.
+        return .allow()
     }
 
     override func handleInboundData(from flow: NEFilterFlow, readBytesStartOffset offset: Int, readBytes: Data) -> NEFilterDataVerdict {
@@ -78,12 +86,12 @@ final class FilterDataProvider: NEFilterDataProvider {
         return .allow()
     }
 
-    override func handleInboundDataComplete(from flow: NEFilterFlow) -> NEFilterRemediationVerdict {
+    override func handleInboundDataComplete(for flow: NEFilterFlow) -> NEFilterDataVerdict {
         finish(flow)
         return .allow()
     }
 
-    override func handleOutboundDataComplete(from flow: NEFilterFlow) -> NEFilterRemediationVerdict {
+    override func handleOutboundDataComplete(for flow: NEFilterFlow) -> NEFilterDataVerdict {
         finish(flow)
         return .allow()
     }

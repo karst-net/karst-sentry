@@ -1,0 +1,43 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+  SPDX-License-Identifier: MIT OR Apache-2.0
+  Copyright the karst-sentry contributors.
+
+  Template, modeled on karst-net/karst's packaging/macos/KarstStatus/
+  Info.plist -- see that file's own comments for the full reasoning
+  behind each key (LSUIElement as belt-and-suspenders alongside
+  main.swift's own setActivationPolicy(.accessory) call,
+  NSSystemExtensionUsageDescription required per karst#159's real-
+  hardware finding, "0.0.0" never what actually ships). No packaging
+  script exists here yet to stage/patch this into a real .app bundle --
+  see client/README.md.
+-->
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <key>CFBundleName</key>
+    <string>KarstSentry</string>
+    <key>CFBundleDisplayName</key>
+    <string>karst-sentry</string>
+    <key>CFBundleIdentifier</key>
+    <string>net.karst.sentry.status</string>
+    <key>CFBundleExecutable</key>
+    <string>KarstSentryStatus</string>
+    <key>CFBundlePackageType</key>
+    <string>APPL</string>
+    <key>CFBundleShortVersionString</key>
+    <string>0.0.0</string>
+    <key>CFBundleVersion</key>
+    <string>0.0.0</string>
+    <key>LSMinimumSystemVersion</key>
+    <string>13.0</string>
+    <key>LSUIElement</key>
+    <true/>
+    <key>NSHighResolutionCapable</key>
+    <true/>
+    <key>NSHumanReadableCopyright</key>
+    <string>Copyright the karst-sentry contributors. MIT OR Apache-2.0.</string>
+    <key>NSSystemExtensionUsageDescription</key>
+    <string>karst-sentry uses two system extensions to observe this device's network activity for its activity report.</string>
+</dict>
+</plist>

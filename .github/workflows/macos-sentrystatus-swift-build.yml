@@ -1,0 +1,27 @@
+name: macOS KarstSentryStatus (Swift)
+
+# Mirrors karst-net/karst's .github/workflows/macos-status-swift-build.yml.
+# AppKit/SystemExtensions-dependent (NSStatusItem, OSSystemExtensionRequest),
+# so unlike SentryCore's this needs the real macOS SDK a GitHub-hosted
+# macos-15 runner carries and `vm-mac` (Command Line Tools only) does not --
+# this workflow is the only place this package's compile correctness has
+# been checked at all.
+
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - 'client/KarstSentryStatus/**'
+      - 'client/SentryCore/**'
+      - '.github/workflows/macos-sentrystatus-swift-build.yml'
+
+jobs:
+  build:
+    name: swift build
+    runs-on: macos-15
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - run: swift --version
+      - run: swift build --product KarstSentryStatus
+        working-directory: client/KarstSentryStatus

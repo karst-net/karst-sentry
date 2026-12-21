@@ -1,0 +1,26 @@
+name: macOS KarstSentryDNSProxy (Swift)
+
+# Mirrors karst-net/karst's .github/workflows/macos-packettunnel-swift-build.yml:
+# same reasoning -- a NEDNSProxyProvider System Extension package written
+# without a local Mac/Xcode/NetworkExtension SDK to verify it against, so
+# this is the fastest way to find out whether it actually compiles and
+# links, without waiting on real hardware.
+
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - 'client/KarstSentryDNSProxy/**'
+      - 'client/SentryCore/**'
+      - '.github/workflows/macos-sentrydnsproxy-swift-build.yml'
+
+jobs:
+  build:
+    name: swift build
+    runs-on: macos-15
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - run: swift --version
+      - run: swift build --product KarstSentryDNSProxy
+        working-directory: client/KarstSentryDNSProxy

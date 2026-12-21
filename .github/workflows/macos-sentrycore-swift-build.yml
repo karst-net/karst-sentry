@@ -1,0 +1,26 @@
+name: macOS SentryCore (Swift)
+
+# Mirrors karst-net/karst's .github/workflows/macos-status-swift-build.yml:
+# same shape, same reasoning (ad hoc build/test check for a package
+# written without a local Mac/Xcode to verify it against). SentryCore has
+# no NetworkExtension/AppKit dependency, so this also runs fine with just
+# Command Line Tools (see client/README.md) -- this workflow exists so
+# the same thing is checked on every push too, not only by hand.
+
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - 'client/SentryCore/**'
+      - '.github/workflows/macos-sentrycore-swift-build.yml'
+
+jobs:
+  build:
+    name: swift test
+    runs-on: macos-15
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - run: swift --version
+      - run: swift test
+        working-directory: client/SentryCore

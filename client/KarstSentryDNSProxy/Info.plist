@@ -1,0 +1,64 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+  SPDX-License-Identifier: MIT OR Apache-2.0
+  Copyright the karst-sentry contributors.
+
+  Template, modeled directly on karst-net/karst's
+  packaging/macos/KarstPacketTunnel/Info.plist (which that file's own
+  comment notes is itself a template, staged into the real bundle by a
+  packaging script -- no such script exists here yet; see client/README.md
+  for what finishing this on a real Mac still needs). "0.0.0" is a
+  placeholder, never what actually ships.
+
+  NSExtensionPrincipalClass names the class directly
+  (`KarstSentryDNSProxy.DNSProxyProvider`) rather than Xcode's
+  `$(PRODUCT_MODULE_NAME)` substitution, because this builds with plain
+  `swift build`, not through Xcode -- there is no build system here to
+  perform that substitution.
+
+  Both NSExtension/NSExtensionPrincipalClass (the generic app-extension-
+  point declaration) and NetworkExtension/NEProviderClasses (what sysextd
+  itself validates for a System-Extension-hosted provider) are required,
+  per karst's own real-hardware lesson (karst#159) -- not duplicates of
+  each other, two different checks.
+-->
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <key>CFBundleName</key>
+    <string>KarstSentryDNSProxy</string>
+    <key>CFBundleDisplayName</key>
+    <string>karst-sentry DNS Proxy</string>
+    <key>CFBundleIdentifier</key>
+    <string>net.karst.sentry.dnsproxy</string>
+    <key>CFBundleExecutable</key>
+    <string>KarstSentryDNSProxy</string>
+    <key>CFBundlePackageType</key>
+    <string>SYSX</string>
+    <key>CFBundleShortVersionString</key>
+    <string>0.0.0</string>
+    <key>CFBundleVersion</key>
+    <string>0.0.0</string>
+    <key>LSMinimumSystemVersion</key>
+    <string>15.0</string>
+    <key>NSHumanReadableCopyright</key>
+    <string>Copyright the karst-sentry contributors. MIT OR Apache-2.0.</string>
+    <key>NSSystemExtensionUsageDescription</key>
+    <string>karst-sentry uses a system extension to observe DNS queries for its network-activity report.</string>
+    <key>NSExtension</key>
+    <dict>
+        <key>NSExtensionPointIdentifier</key>
+        <string>com.apple.networkextension.dns-proxy</string>
+        <key>NSExtensionPrincipalClass</key>
+        <string>KarstSentryDNSProxy.DNSProxyProvider</string>
+    </dict>
+    <key>NetworkExtension</key>
+    <dict>
+        <key>NEProviderClasses</key>
+        <dict>
+            <key>com.apple.networkextension.dns-proxy</key>
+            <string>KarstSentryDNSProxy.DNSProxyProvider</string>
+        </dict>
+    </dict>
+</dict>
+</plist>

@@ -1,0 +1,35 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+  SPDX-License-Identifier: MIT OR Apache-2.0
+  Copyright the karst-sentry contributors.
+
+  Modeled on karst-net/karst's packaging/macos/KarstPacketTunnel/
+  PacketTunnel.entitlements. TEAMID below is a literal placeholder --
+  replace both occurrences with your real 10-character Apple Developer
+  Team ID before signing. Without the actual Network Extension
+  entitlement granted to that Team ID by Apple, a build signed against
+  this file produces a bundle the system refuses to trust, same caveat
+  as karst's own copy of this file notes for itself.
+
+  `dns-proxy-systemextension`, not the plain `dns-proxy` value: this is
+  packaged as a System Extension (client/README.md's Xcode setup step 3),
+  not a legacy app extension, and the entitlement array value differs by
+  which of those two hosting shapes is used.
+-->
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <key>com.apple.developer.networking.networkextension</key>
+    <array>
+        <string>dns-proxy-systemextension</string>
+    </array>
+    <key>com.apple.security.application-groups</key>
+    <array>
+        <string>group.net.karst.sentry</string>
+    </array>
+    <key>com.apple.application-identifier</key>
+    <string>TEAMID.net.karst.sentry.dnsproxy</string>
+    <key>com.apple.developer.team-identifier</key>
+    <string>TEAMID</string>
+</dict>
+</plist>
