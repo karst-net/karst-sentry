@@ -12,6 +12,11 @@ name: macOS client package
 # Headless SSH to vm-mac could stage the bundle fine but not sign it --
 # same errSecInternalComponent quirk the three per-package workflows'
 # own history already worked around by moving signing here instead.
+#
+# Also notarizes + staples: found on real hardware (2026-12-21), not
+# anticipated, that an un-notarized System Extension cannot activate at
+# all (OSSystemExtensionErrorDomain Code=8 "code signature invalid"),
+# signed or not -- build-macos-app.sh's own header comment has the detail.
 
 on:
   workflow_dispatch:
@@ -66,6 +71,16 @@ jobs:
           echo "KARST_SENTRY_PROVISION_PROFILE_DNSPROXY=$RUNNER_TEMP/dnsproxy.provisionprofile" >> "$GITHUB_ENV"
           echo "KARST_SENTRY_PROVISION_PROFILE_FILTER=$RUNNER_TEMP/filter.provisionprofile" >> "$GITHUB_ENV"
 
+      - name: Decode notary credentials
+        env:
+          APPLE_NOTARY_KEY: ${{ secrets.APPLE_NOTARY_KEY }}
+        if: ${{ env.APPLE_NOTARY_KEY != '' }}
+        run: |
+          echo "$APPLE_NOTARY_KEY" | base64 --decode > "$RUNNER_TEMP/notary.p8"
+          echo "KARST_SENTRY_NOTARY_KEY=$RUNNER_TEMP/notary.p8" >> "$GITHUB_ENV"
+          echo "KARST_SENTRY_NOTARY_KEY_ID=${{ secrets.APPLE_NOTARY_KEY_ID }}" >> "$GITHUB_ENV"
+          echo "KARST_SENTRY_NOTARY_ISSUER=${{ secrets.APPLE_NOTARY_ISSUER }}" >> "$GITHUB_ENV"
+
       - name: client/build-macos-app.sh
         run: ./build-macos-app.sh --require-signing
         working-directory: client
@@ -80,6 +95,12 @@ jobs:
           codesign -d --entitlements - "$app/Contents/Library/SystemExtensions/net.karst.sentry.dnsproxy.systemextension"
           echo "==> net.karst.sentry.filter.systemextension entitlements"
           codesign -d --entitlements - "$app/Contents/Library/SystemExtensions/net.karst.sentry.filter.systemextension"
+        working-directory: client
+
+      - name: Verify notarization
+        run: |
+          xcrun stapler validate dist/KarstSentryStatus.app
+          spctl --assess --type execute -vv dist/KarstSentryStatus.app
         working-directory: client
 
       # `ditto`, not `zip`: it's Apple's own recommended way to archive a
