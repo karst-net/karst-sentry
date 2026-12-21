@@ -64,16 +64,15 @@ final class FilterDataProvider: NEFilterDataProvider {
         tallies[ObjectIdentifier(flow)] = FlowTally(remoteIP: "\(host)", port: Int(port.rawValue), proto: proto)
         lock.unlock()
 
-        // Explicit type, not leading-dot: CI's "reference to member
-        // 'needRules' cannot be resolved without a contextual type"
-        // persisted even once every other error on this function was
-        // fixed, so the leading-dot form itself is the problem, not a
-        // cascading effect -- spelling it out should surface, on the next
-        // CI run, whichever part is actually wrong if this still isn't
-        // it. Purpose: "let data through but keep calling
-        // handleInboundData/handleOutboundData so this can tally it," not
-        // to inspect or hold up the connection.
-        return NEFilterNewFlowVerdict.needRules(withDataSize: 0, peekBytes: 0)
+        // No arguments on macOS (CI: "argument passed to call that takes
+        // no arguments" against the withDataSize:peekBytes: form this
+        // first tried) -- unlike iOS, where that overload exists to let a
+        // provider peek at a flow's first bytes before deciding, macOS's
+        // NEFilterNewFlowVerdict.needRules() takes none; this still
+        // achieves the same purpose here: "let data through but keep
+        // calling handleInboundData/handleOutboundData so this can tally
+        // it," not to inspect or hold up the connection.
+        return .needRules()
     }
 
     override func handleInboundData(from flow: NEFilterFlow, readBytesStartOffset offset: Int, readBytes: Data) -> NEFilterDataVerdict {
