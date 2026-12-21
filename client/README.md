@@ -24,14 +24,29 @@ in `DNSProxyExtension/DNSProxyProvider.swift` and
 
 ## First: verify SentryCore on its own
 
+Actually run, on `vm-mac` (Command Line Tools only, no full Xcode,
+Swift 6.4): all 13 tests pass.
+
 ```sh
 cd SentryCore
 swift test
 ```
 
+If that fails with `TestingMacros` / "plugin for module 'TestingMacros'
+not found" — happened on a Command-Line-Tools-only install, not
+reproduced with full Xcode — force the plugin path explicitly:
+
+```sh
+swift test -Xswiftc -plugin-path -Xswiftc \
+  /Library/Developer/CommandLineTools/usr/lib/swift/host/plugins/testing
+```
+
 Do this before wiring anything into Xcode — if this doesn't pass, nothing
 built on top of it will work either, and it's much faster to iterate on
-here than inside Xcode's extension-debugging cycle.
+here than inside Xcode's extension-debugging cycle. Uses Swift Testing
+(`import Testing`, `@Test`), not XCTest — XCTest itself isn't resolvable
+without a full Xcode install, and Swift Testing is bundled with the
+toolchain.
 
 ## Setting up the Xcode project
 

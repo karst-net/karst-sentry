@@ -1,11 +1,12 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 // Copyright the karst-sentry contributors.
 
-import XCTest
+import Foundation
+import Testing
 @testable import SentryCore
 
-final class CorrelationRunnerTests: XCTestCase {
-    func testDrainsBothQueuesIntoUploadQueue() throws {
+struct CorrelationRunnerTests {
+    @Test func drainsBothQueuesIntoUploadQueue() throws {
         let dir = FileManager.default.temporaryDirectory
         let unique = UUID().uuidString
         let dnsQueue = DurableQueue<DNSRecord>(fileURL: dir.appendingPathComponent("dns-\(unique).jsonl"))
@@ -22,16 +23,16 @@ final class CorrelationRunnerTests: XCTestCase {
         let runner = CorrelationRunner(dnsQueue: dnsQueue, flowQueue: flowQueue, uploadQueue: uploadQueue)
         let correlated = try runner.run()
 
-        XCTAssertEqual(correlated, 1)
-        XCTAssertEqual(try dnsQueue.pending().count, 0, "dns queue should be drained after a pass")
-        XCTAssertEqual(try flowQueue.pending().count, 0, "flow queue should be drained after a pass")
+        #expect(correlated == 1)
+        #expect(try dnsQueue.pending().count == 0, "dns queue should be drained after a pass")
+        #expect(try flowQueue.pending().count == 0, "flow queue should be drained after a pass")
 
         let uploaded = try uploadQueue.pending()
-        XCTAssertEqual(uploaded.count, 1)
-        XCTAssertEqual(uploaded.first?.domain, "example.com")
+        #expect(uploaded.count == 1)
+        #expect(uploaded.first?.domain == "example.com")
     }
 
-    func testRunningTwiceWithNoNewDataIsANoOp() throws {
+    @Test func runningTwiceWithNoNewDataIsANoOp() throws {
         let dir = FileManager.default.temporaryDirectory
         let unique = UUID().uuidString
         let runner = CorrelationRunner(
@@ -39,7 +40,7 @@ final class CorrelationRunnerTests: XCTestCase {
             flowQueue: DurableQueue(fileURL: dir.appendingPathComponent("flow-\(unique).jsonl")),
             uploadQueue: DurableQueue(fileURL: dir.appendingPathComponent("upload-\(unique).jsonl"))
         )
-        XCTAssertEqual(try runner.run(), 0)
-        XCTAssertEqual(try runner.run(), 0)
+        #expect(try runner.run() == 0)
+        #expect(try runner.run() == 0)
     }
 }

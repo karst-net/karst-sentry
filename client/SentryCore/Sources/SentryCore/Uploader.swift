@@ -23,17 +23,17 @@ public enum UploaderError: Error {
     case unexpectedResponse(statusCode: Int)
 }
 
-/// Periodically drains a `DurableQueue` to the collector. Uncompressed
+/// Periodically drains a `DurableQueue<VisitEvent>` to the collector. Uncompressed
 /// NDJSON body -- the collector also accepts a gzip-encoded body
 /// (`Content-Encoding: gzip`) but at this prototype's data volumes the
 /// complexity of gzip-framing on the client isn't worth it yet.
 public final class Uploader {
     private let config: UploaderConfig
-    private let queue: DurableQueue
+    private let queue: DurableQueue<VisitEvent>
     private let session: URLSession
     private let encoder = JSONEncoder()
 
-    public init(config: UploaderConfig, queue: DurableQueue, session: URLSession = .shared) {
+    public init(config: UploaderConfig, queue: DurableQueue<VisitEvent>, session: URLSession = .shared) {
         self.config = config
         self.queue = queue
         self.session = session

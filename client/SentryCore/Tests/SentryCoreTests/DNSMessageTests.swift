@@ -1,10 +1,11 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 // Copyright the karst-sentry contributors.
 
-import XCTest
+import Foundation
+import Testing
 @testable import SentryCore
 
-final class DNSMessageTests: XCTestCase {
+struct DNSMessageTests {
     /// Hand-built query for "example.com", type A, class IN.
     static let queryPacket: [UInt8] = [
         0x12, 0x34, // ID
@@ -21,9 +22,21 @@ final class DNSMessageTests: XCTestCase {
         0x00, 0x01, // QCLASS IN
     ]
 
-    /// Same query plus one answer RR, with the answer's NAME as a
-    /// compression pointer back to the question's QNAME at offset 12.
-    static let responsePacket: [UInt8] = queryPacket + [
+    /// Same as `queryPacket` but with ANCOUNT set to 1 in the header,
+    /// since this is a response carrying one answer -- `queryPacket`'s
+    /// header has ANCOUNT = 0, which is correct for a query but would
+    /// silently make the parser skip the answer section entirely if
+    /// reused unchanged here.
+    static let responseHeader: [UInt8] = {
+        var header = Array(queryPacket[0..<12])
+        header[7] = 0x01 // ANCOUNT = 1 (bytes 6-7 of the header)
+        return header
+    }()
+
+    /// Response header + the same question + one answer RR, with the
+    /// answer's NAME as a compression pointer back to the question's
+    /// QNAME at offset 12.
+    static let responsePacket: [UInt8] = responseHeader + queryPacket[12...] + [
         0xC0, 0x0C, // NAME: pointer to offset 12
         0x00, 0x01, // TYPE A
         0x00, 0x01, // CLASS IN
@@ -32,19 +45,19 @@ final class DNSMessageTests: XCTestCase {
         93, 184, 216, 34, // RDATA: 93.184.216.34
     ]
 
-    func testParsesQuestionNameFromQuery() {
+    @Test func parsesQuestionNameFromQuery() {
         let message = DNSMessage(packet: Data(Self.queryPacket))
-        XCTAssertEqual(message?.qname, "example.com")
-        XCTAssertEqual(message?.answerAddresses, [])
+        #expect(message?.qname == "example.com")
+        #expect(message?.answerAddresses == [])
     }
 
-    func testParsesAnswerAddressFromCompressedResponse() {
+    @Test func parsesAnswerAddressFromCompressedResponse() {
         let message = DNSMessage(packet: Data(Self.responsePacket))
-        XCTAssertEqual(message?.qname, "example.com")
-        XCTAssertEqual(message?.answerAddresses, ["93.184.216.34"])
+        #expect(message?.qname == "example.com")
+        #expect(message?.answerAddresses == ["93.184.216.34"])
     }
 
-    func testTooShortPacketReturnsNil() {
-        XCTAssertNil(DNSMessage(packet: Data([0x00, 0x01])))
+    @Test func tooShortPacketReturnsNil() {
+        #expect(DNSMessage(packet: Data([0x00, 0x01])) == nil)
     }
 }
