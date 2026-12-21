@@ -4,12 +4,12 @@
   Copyright the karst-sentry contributors.
 
   Template, modeled on karst-net/karst's packaging/macos/KarstStatus/
-  Info.plist -- see that file's own comments for the full reasoning
+  Info.plist — see that file's own comments for the full reasoning
   behind each key (LSUIElement as belt-and-suspenders alongside
   main.swift's own setActivationPolicy(.accessory) call,
   NSSystemExtensionUsageDescription required per karst#159's real-
   hardware finding, "0.0.0" never what actually ships). No packaging
-  script exists here yet to stage/patch this into a real .app bundle --
+  script exists here yet to stage/patch this into a real .app bundle —
   see client/README.md.
 -->
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">

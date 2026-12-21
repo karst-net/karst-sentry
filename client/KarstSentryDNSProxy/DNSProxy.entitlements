@@ -4,7 +4,7 @@
   Copyright the karst-sentry contributors.
 
   Modeled on karst-net/karst's packaging/macos/KarstPacketTunnel/
-  PacketTunnel.entitlements. TEAMID below is a literal placeholder --
+  PacketTunnel.entitlements. TEAMID below is a literal placeholder —
   replace both occurrences with your real 10-character Apple Developer
   Team ID before signing. Without the actual Network Extension
   entitlement granted to that Team ID by Apple, a build signed against

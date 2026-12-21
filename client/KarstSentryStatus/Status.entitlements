@@ -3,14 +3,14 @@
   SPDX-License-Identifier: MIT OR Apache-2.0
   Copyright the karst-sentry contributors.
 
-  Modeled on karst-net/karst's packaging/macos/Karst.entitlements -- see
+  Modeled on karst-net/karst's packaging/macos/Karst.entitlements — see
   that file's own extensive comment for the two real-hardware failures
   (karst#159) that justify entitlements which look redundant with the
   extensions' own: `com.apple.developer.system-extension.install` is
   required before `OSSystemExtensionRequest.activationRequest`
   (SystemExtensionActivator.swift) can do anything at all, and karst found
-  that `com.apple.developer.networking.networkextension` -- the *same*
-  array values the extensions themselves carry -- is also needed on the
+  that `com.apple.developer.networking.networkextension` — the *same*
+  array values the extensions themselves carry — is also needed on the
   host app, not just the extension, for IPC between them to work. Carried
   forward here as a starting assumption for the same shape of app (a
   host app activating System-Extension-hosted NEProviders), not
@@ -18,7 +18,7 @@
   types yet.
 
   TEAMID is a literal placeholder, as in the extensions' own
-  entitlements files -- replace both occurrences with your real Apple
+  entitlements files — replace both occurrences with your real Apple
   Developer Team ID before signing.
 -->
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
