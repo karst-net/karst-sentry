@@ -10,6 +10,16 @@ import SentryCore
 /// for as long as this app process is alive -- see client/README.md on
 /// making it a login item so that's "most of the time," not just when
 /// someone happens to open the menu bar icon.
+///
+/// `@MainActor`: driven by a `Timer` on the main run loop anyway (an
+/// `NSApplicationDelegate` method creates it), and this is what lets
+/// `tick()`'s `Task { }` capture `self`/`runner`/`uploader` -- none of
+/// them `Sendable` -- without a Swift 6 strict-concurrency error. The
+/// `Task` inherits this actor's isolation rather than crossing an
+/// isolation boundary, since nothing here needs a background thread; the
+/// actual waiting happens at `uploader.flush()`'s own `await`, on
+/// whatever `URLSession` does internally.
+@MainActor
 final class ReportingLoop {
     private let logger = Logger(subsystem: "net.karst.sentry", category: "ReportingLoop")
     private var timer: Timer?

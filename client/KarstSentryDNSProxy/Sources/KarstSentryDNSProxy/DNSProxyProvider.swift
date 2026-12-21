@@ -35,11 +35,10 @@ final class DNSProxyProvider: NEDNSProxyProvider {
 
     override func handleNewFlow(_ flow: NEAppProxyFlow) -> Bool {
         guard let udpFlow = flow as? NEAppProxyUDPFlow else { return false }
-        guard let remote = udpFlow.remoteEndpoint as? NWHostEndpoint else { return false }
 
-        udpFlow.open(withLocalEndpoint: nil) { [weak self] error in
+        udpFlow.open(withLocalFlowEndpoint: nil) { [weak self] error in
             guard error == nil else { return }
-            self?.relay(udpFlow, upstream: remote)
+            self?.relay(udpFlow)
         }
         return true
     }
@@ -49,42 +48,21 @@ final class DNSProxyProvider: NEDNSProxyProvider {
     /// `DNSMessage` purely for observation -- the bytes themselves pass
     /// through unmodified.
     ///
-    /// NOTE for whoever finishes this in Xcode: this uses `Network`
-    /// (`NWConnection`) for the upstream leg, deliberately distinct from
-    /// `NetworkExtension`'s own `NWEndpoint`/`NWHostEndpoint` classes used
-    /// for the flow side -- two different types share the name
-    /// `NWEndpoint` across these two frameworks, which is the single
-    /// easiest mistake to make wiring this up. Verify the exact
-    /// `readDatagrams`/`writeDatagrams` closure signatures against the
-    /// SDK you're building against; they've shifted slightly across macOS
-    /// versions.
-    private func relay(_ flow: NEAppProxyUDPFlow, upstream remote: NWHostEndpoint) {
-        // Explicitly qualified: NetworkExtension and Network both export a
-        // top-level `NWEndpoint` symbol, and the two are unrelated types.
-        guard let port = Network.NWEndpoint.Port(remote.port) else { return }
-        let connection = Network.NWConnection(
-            host: Network.NWEndpoint.Host(remote.hostname), port: port, using: .udp
-        )
-        connection.start(queue: .global(qos: .utility))
+    /// Confirmed against the real macOS 15 SDK by
+    /// .github/workflows/macos-sentrydnsproxy-swift-build.yml: unlike an
+    /// earlier version of this file assumed, `NEAppProxyUDPFlow` has no
+    /// single upfront `remoteEndpoint` -- UDP is connectionless, so each
+    /// datagram `readDatagrams` hands back carries its own destination as
+    /// part of a `(Data, Network.NWEndpoint)` tuple (not NetworkExtension's
+    /// older `NWHostEndpoint` class, which this SDK doesn't have at all).
+    /// The upstream `NWConnection` is therefore created lazily, from the
+    /// first datagram's endpoint -- correct for DNS specifically, since a
+    /// DNS proxy flow's datagrams all target the one resolver the system
+    /// already chose, never a address that varies mid-flow.
+    private func relay(_ flow: NEAppProxyUDPFlow) {
+        var connection: Network.NWConnection?
 
-        func pumpFlowToUpstream() {
-            flow.readDatagrams { [weak self] datagrams, _, error in
-                guard let datagrams, error == nil else { return }
-                for datagram in datagrams {
-                    if let query = DNSMessage(packet: datagram) {
-                        // Observed for completeness; only the matching
-                        // answer (with resolved addresses) is worth
-                        // recording. Nothing is sent anywhere until the
-                        // real response comes back below.
-                        _ = query.qname
-                    }
-                    connection.send(content: datagram, completion: .idempotent)
-                }
-                pumpFlowToUpstream()
-            }
-        }
-
-        func pumpUpstreamToFlow() {
+        func pumpUpstreamToFlow(_ connection: Network.NWConnection, endpoint: Network.NWEndpoint) {
             connection.receiveMessage { [weak self] data, _, _, error in
                 guard let data, error == nil else { return }
                 if let response = DNSMessage(packet: data), let qname = response.qname,
@@ -93,12 +71,37 @@ final class DNSProxyProvider: NEDNSProxyProvider {
                         DNSRecord(ts: Date(), qname: qname, resolvedIPs: response.answerAddresses)
                     )
                 }
-                flow.writeDatagrams([data], sentBy: [remote]) { _ in }
-                pumpUpstreamToFlow()
+                _ = flow.writeDatagrams([(data, endpoint)])
+                pumpUpstreamToFlow(connection, endpoint: endpoint)
+            }
+        }
+
+        func pumpFlowToUpstream() {
+            flow.readDatagrams { datagrams, error in
+                guard let datagrams, error == nil else { return }
+                for (datagram, endpoint) in datagrams {
+                    if let query = DNSMessage(packet: datagram) {
+                        // Observed for completeness; only the matching
+                        // answer (with resolved addresses) is worth
+                        // recording. Nothing is sent anywhere until the
+                        // real response comes back below.
+                        _ = query.qname
+                    }
+                    let upstream: Network.NWConnection
+                    if let existing = connection {
+                        upstream = existing
+                    } else {
+                        upstream = Network.NWConnection(to: endpoint, using: .udp)
+                        upstream.start(queue: .global(qos: .utility))
+                        connection = upstream
+                        pumpUpstreamToFlow(upstream, endpoint: endpoint)
+                    }
+                    upstream.send(content: datagram, completion: .idempotent)
+                }
+                pumpFlowToUpstream()
             }
         }
 
         pumpFlowToUpstream()
-        pumpUpstreamToFlow()
     }
 }
