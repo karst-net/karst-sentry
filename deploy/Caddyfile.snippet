@@ -1,0 +1,12 @@
+# SPDX-License-Identifier: MIT OR Apache-2.0
+# Copyright the karst-sentry contributors.
+#
+# Append this site block to shannon's existing Caddy config. Replace
+# sentry.example.com with the real hostname you control (DNS A/AAAA record
+# pointing at shannon's external IP). Deliberately its own site block, on
+# its own hostname -- not added to whatever block already serves Karst's
+# console/control traffic.
+
+sentry.example.com {
+	reverse_proxy localhost:8085
+}

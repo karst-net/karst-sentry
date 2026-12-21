@@ -1,0 +1,79 @@
+<!-- SPDX-License-Identifier: CC-BY-4.0 -->
+
+# Threat model
+
+This is a monitoring tool. Writing down plainly what it captures, who can
+see it, and what it deliberately does not do is the point of this
+document — not a compliance exercise.
+
+## What it captures
+
+For every network flow a managed device makes, once correlated on-device:
+
+- the domain name, when one can be matched (see
+  [`ARCHITECTURE.md`](ARCHITECTURE.md) for how correlation works and when
+  it fails);
+- the remote IP address and port;
+- the protocol (TCP/UDP);
+- bytes sent and received;
+- start time and duration.
+
+It does **not** capture, by design:
+
+- page content, request/response bodies, URLs or paths beyond the domain,
+  or anything else that would require inspecting TLS-encrypted payloads;
+- keystrokes, screen content, messages, files, or any other on-device
+  activity unrelated to network flows;
+- credentials of any kind.
+
+## Who can see the data
+
+- The device's own user **cannot** see the collected data from the device.
+  The agent's app shows only a status indicator ("reporting is active"),
+  never the report contents.
+- Whoever holds the collector's admin credential can see everything for
+  every device registered to that collector instance. In the first real
+  deployment, that is one parent, for one device, registered to one
+  collector they run themselves.
+- The bearer token transmitted between agent and collector, if captured in
+  transit, would let an attacker submit forged events for that device —
+  it does not grant read access to past events (the dashboard uses a
+  separate admin credential).
+
+## Why a standard-user account on the device cannot disable it
+
+On macOS, enabling or disabling a System Extension, or changing a Network
+Extension content-filter configuration, requires administrator
+authentication (`systemextensionsctl`, and the equivalent System Settings
+UI, both prompt for an admin password). A standard (non-admin) user account
+cannot turn the agent off, uninstall it, or starve it of the entitlements it
+needs — short of wiping the whole machine, which is outside this tool's
+threat model to prevent (an administrator-level action is always able to
+discard any client-side control; this tool's job is to make the *normal*
+toggles unavailable to the monitored account, not to defend against a full
+reinstall).
+
+## Why this repository is public
+
+The most common failure mode of monitoring software is that the monitored
+person has no way to know what it actually does, and has to trust a
+vendor's marketing description of it. Publishing the source — including
+this document — means anyone, including the person being monitored once
+they're old enough to read code, can verify the claims above directly
+instead of taking them on faith. That transparency is treated as a feature
+of the design, not a risk to be minimized by keeping the repo private.
+
+## Known limitations (prototype status)
+
+- Domain correlation can miss or mismatch flows, as above; a `null` domain
+  is reported honestly rather than guessed.
+- IPv6 correlation specifically can under-match: the DNS parser doesn't
+  produce RFC 5952 zero-compressed addresses, so a flow's OS-reported
+  endpoint string may not exactly match a DNS answer's address string even
+  when they're the same address. IPv4 is unaffected.
+- No defense against a determined administrator-level attacker on the
+  monitored device (see above) — this targets a standard-user account, not
+  a hostile root user.
+- No rate limiting or anomaly detection on the collector yet; it is a
+  straightforward authenticated ingest-and-store service.
+- Not independently security-reviewed.

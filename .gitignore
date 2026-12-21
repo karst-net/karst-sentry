@@ -1,0 +1,14 @@
+# Go
+/collector/karst-sentry-collector
+*.db
+*.db-journal
+
+# Swift / Xcode
+.build/
+*.xcodeproj/xcuserdata/
+*.xcodeproj/project.xcworkspace/xcuserdata/
+.swiftpm/
+
+# Local deploy state
+/deploy/state/
+/deploy/secrets.vars.hcl

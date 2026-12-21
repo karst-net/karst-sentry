@@ -1,0 +1,97 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Copyright the karst-sentry contributors.
+
+import Foundation
+
+/// One DNS answer the DNS proxy extension observed, used only to
+/// correlate a later flow's remote IP back to a domain name. Only ever
+/// serialized to this device's own on-disk queue (never the wire to the
+/// collector), so plain default `Codable` (Foundation's reference-date
+/// encoding for `Date`) is fine -- no need to match the collector's
+/// unix-seconds wire format the way `VisitEvent` does.
+public struct DNSRecord: Codable, Sendable {
+    public let ts: Date
+    public let qname: String
+    public let resolvedIPs: [String]
+
+    public init(ts: Date, qname: String, resolvedIPs: [String]) {
+        self.ts = ts
+        self.qname = qname
+        self.resolvedIPs = resolvedIPs
+    }
+}
+
+/// One network flow the filter extension observed, with its final byte
+/// tally. `bytesIn`/`bytesOut` accumulate over the flow's lifetime and
+/// this record is only emitted once the flow closes. Like `DNSRecord`,
+/// only ever serialized to this device's own on-disk queue.
+public struct FlowRecord: Codable, Sendable {
+    public let ts: Date
+    public let remoteIP: String
+    public let port: Int
+    public let proto: String // "TCP" or "UDP"
+    public let bytesIn: Int64
+    public let bytesOut: Int64
+    public let durationMS: Int64
+
+    public init(ts: Date, remoteIP: String, port: Int, proto: String, bytesIn: Int64, bytesOut: Int64, durationMS: Int64) {
+        self.ts = ts
+        self.remoteIP = remoteIP
+        self.port = port
+        self.proto = proto
+        self.bytesIn = bytesIn
+        self.bytesOut = bytesOut
+        self.durationMS = durationMS
+    }
+}
+
+/// A flow record joined with the domain name it most likely belongs to.
+/// This is the wire shape the collector's `POST /v1/devices/{id}/events`
+/// expects — one JSON object per line (NDJSON), `ts` as unix seconds.
+/// Field names and shape must stay in sync with
+/// `collector/internal/ingest/ingest.go`'s `eventWire`.
+public struct VisitEvent: Codable, Sendable {
+    public let ts: Int64
+    public let domain: String?
+    public let remoteIP: String
+    public let port: Int
+    public let proto: String
+    public let bytesIn: Int64
+    public let bytesOut: Int64
+    public let durationMS: Int64
+
+    enum CodingKeys: String, CodingKey {
+        case ts
+        case domain
+        case remoteIP = "remote_ip"
+        case port
+        case proto
+        case bytesIn = "bytes_in"
+        case bytesOut = "bytes_out"
+        case durationMS = "duration_ms"
+    }
+
+    public init(ts: Int64, domain: String?, remoteIP: String, port: Int, proto: String, bytesIn: Int64, bytesOut: Int64, durationMS: Int64) {
+        self.ts = ts
+        self.domain = domain
+        self.remoteIP = remoteIP
+        self.port = port
+        self.proto = proto
+        self.bytesIn = bytesIn
+        self.bytesOut = bytesOut
+        self.durationMS = durationMS
+    }
+
+    public init(flow: FlowRecord, domain: String?) {
+        self.init(
+            ts: Int64(flow.ts.timeIntervalSince1970),
+            domain: domain,
+            remoteIP: flow.remoteIP,
+            port: flow.port,
+            proto: flow.proto,
+            bytesIn: flow.bytesIn,
+            bytesOut: flow.bytesOut,
+            durationMS: flow.durationMS
+        )
+    }
+}

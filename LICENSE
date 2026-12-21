@@ -1,0 +1,31 @@
+karst-sentry is open source throughout, under one of two licenses depending
+on which part of the tree a file is in.
+
+    collector/**, client/**     MIT OR Apache-2.0, at your option
+    docs/**                     CC-BY-4.0
+
+Every source file carries an SPDX-License-Identifier in its first three
+lines. Where a file header and the table above disagree, the file header
+wins.
+
+Full texts are in LICENSES/, named by SPDX identifier:
+
+    LICENSES/MIT.txt
+    LICENSES/Apache-2.0.txt
+    LICENSES/CC-BY-4.0.txt
+
+This follows the same split karst-net/karst uses for its client-side code
+(see that repo's LICENSE and docs/adr/0007-licensing.md). karst-sentry's
+collector is not AGPL the way karst-control is: karst-control's AGPL
+obligation exists because it holds every per-pair PSK and computes every
+node's packet filter, a security-critical component operators cannot
+otherwise verify. The karst-sentry collector holds no cryptographic
+secrets of that kind, so there's no equivalent reason to require operators
+of a modified collector to publish their changes.
+
+Copyright is held by the karst-sentry contributors. There is no CLA and no
+copyright assignment.
+
+TRADEMARK: this project is published under the karst-net GitHub
+organization but is not part of Karst's core product; "Karst" the name and
+logo are held separately from this repo's license.
