@@ -109,10 +109,16 @@ build_product() {
   # path string -- found by running this, not anticipated: `cp` then fails
   # with "No such file or directory" on what looks like a garbled path, and
   # the real bin path is sitting unnoticed on the log's very last line.
-  echo "==> building $product" >&2
-  (cd "$root/$package" && swift build -c release --product "$product") >&2
+  echo "==> building $product (universal: arm64 + x86_64)" >&2
+  # Both target Macs seen so far (vm-mac, Apple Silicon; andersons-macbook-pro,
+  # Intel) need to run the exact same signed+notarized build -- CI only runs
+  # on Apple Silicon runners (GitHub has no Intel macOS runner left to build
+  # an x86_64 slice natively), but cross-compiling the other slice from here
+  # needs no real Intel hardware: the macOS SDK ships both architectures'
+  # standard libraries regardless of which one the host CPU is.
+  (cd "$root/$package" && swift build -c release --arch arm64 --arch x86_64 --product "$product") >&2
   local bin_dir
-  bin_dir="$(cd "$root/$package" && swift build -c release --product "$product" --show-bin-path 2>/dev/null)"
+  bin_dir="$(cd "$root/$package" && swift build -c release --arch arm64 --arch x86_64 --product "$product" --show-bin-path 2>/dev/null)"
   local bin="$bin_dir/$product"
   [ -x "$bin" ] || { echo "error: $product build did not produce $bin" >&2; exit 1; }
   echo "$bin"
