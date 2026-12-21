@@ -1,0 +1,56 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+  SPDX-License-Identifier: MIT OR Apache-2.0
+  Copyright the karst-sentry contributors.
+
+  Sample macOS configuration profile: disables iCloud Private Relay
+  via the standard Restrictions payload's `allowCloudPrivateRelay`
+  key. Deploy this alongside cloudflare-family-dns-filter.mobileconfig
+  in this directory, not instead of it — see mdm/README.md's "Why
+  this needs Private Relay disabled too" section for why the DNS
+  filter alone isn't reliable without this.
+
+  Ships with placeholder PayloadUUID values — regenerate both
+  (`uuidgen`) before deploying to any real device, same as the DNS
+  filter profile.
+-->
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>PayloadContent</key>
+	<array>
+		<dict>
+			<key>PayloadType</key>
+			<string>com.apple.applicationaccess</string>
+			<key>PayloadVersion</key>
+			<integer>1</integer>
+			<key>PayloadIdentifier</key>
+			<string>net.karst.sentry.mdm.disable-private-relay.restrictions</string>
+			<key>PayloadUUID</key>
+			<string>00000000-0000-0000-0000-000000000003</string>
+			<key>PayloadDisplayName</key>
+			<string>Restrictions</string>
+			<key>allowCloudPrivateRelay</key>
+			<false/>
+		</dict>
+	</array>
+	<key>PayloadDisplayName</key>
+	<string>karst-sentry: Disable iCloud Private Relay</string>
+	<key>PayloadDescription</key>
+	<string>Disables iCloud Private Relay so DNS queries and traffic can't bypass cloudflare-family-dns-filter.mobileconfig's managed resolver via Apple/Cloudflare's own relay network.</string>
+	<key>PayloadIdentifier</key>
+	<string>net.karst.sentry.mdm.disable-private-relay</string>
+	<key>PayloadOrganization</key>
+	<string>karst-sentry</string>
+	<key>PayloadRemovalDisallowed</key>
+	<true/>
+	<key>PayloadScope</key>
+	<string>System</string>
+	<key>PayloadType</key>
+	<string>Configuration</string>
+	<key>PayloadUUID</key>
+	<string>00000000-0000-0000-0000-000000000004</string>
+	<key>PayloadVersion</key>
+	<integer>1</integer>
+</dict>
+</plist>
