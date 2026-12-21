@@ -1,4 +1,4 @@
-// swift-tools-version:5.10
+// swift-tools-version:6.0
 // SPDX-License-Identifier: MIT OR Apache-2.0
 // Copyright the karst-sentry contributors.
 //
@@ -24,11 +24,16 @@
 // CI run -- are marked unavailable before macOS 15. No older-OS fallback
 // is worth writing for a brand-new prototype package.
 //
-// tools-version 5.10, not 5.9 like the other three packages here:
-// PackageDescription's SupportedPlatform.MacOSVersion didn't gain `.v15`
-// until 5.10 (CI: "'v15' is unavailable" against 5.9's manifest API) --
-// still below 6.0, so this doesn't also default targets to Swift 6's
-// stricter concurrency checking the way bumping to 6.0 would have.
+// tools-version 6.0, not 5.9 like KarstSentryStatus: CI found
+// PackageDescription's SupportedPlatform.MacOSVersion doesn't gain `.v15`
+// until 6.0 -- tried 5.10 first ("'v15' is unavailable" against both 5.9
+// and 5.10's manifest API) -- so unlike KarstSentryStatus, this package
+// can't dodge Swift 6's stricter default concurrency checking just by
+// staying below 6.0. relay()'s own `Task { try? await flow.writeDatagrams
+// (...) }` captures `flow` (a class, not Sendable) exactly the way
+// ReportingLoop's did before that needed `@MainActor` -- whether this
+// needs the same fix or compiles as-is is what the next CI run on this
+// commit actually answers, not assumed here.
 
 import PackageDescription
 
