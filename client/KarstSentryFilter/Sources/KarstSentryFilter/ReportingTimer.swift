@@ -39,9 +39,9 @@ final class ReportingTimer {
 
     init?() {
         SharedStorage.ensurePrivilegedDirectory()
-        guard let config = AgentConfig.load(appGroup: appGroupIdentifier) else {
+        guard let config = AgentConfig.load() else {
             os_log(
-                "no AgentConfig found in the App Group container -- not enrolled yet, see client/README.md",
+                "no AgentConfig found in the privileged directory -- not enrolled yet, see client/README.md",
                 log: OSLog(subsystem: "net.karst.sentry", category: "ReportingTimer"), type: .info
             )
             return nil

@@ -42,9 +42,24 @@ extension gets there first (`ensurePrivilegedDirectory()`), with each
 file inside it at `0644` (`DurableQueue`'s own `init`): writable only by
 root (the two extensions), but still world-*readable*, since
 `reported-log.jsonl` is deliberately something the host app -- and so
-the monitored user -- can read (see docs/THREAT-MODEL.md). The App Group
-container is still used, but only for `AgentConfig`'s `config.json`,
-which was always meant to be readable by whoever is logged in.
+the monitored user -- can read (see docs/THREAT-MODEL.md).
+
+`AgentConfig`'s `config.json` lives here too, not the App Group
+container, even though it was never moved for the tampering reason
+above -- found separately, also on real hardware (2026-12-21), enrolling
+a real test device: `containerURL(forSecurityApplicationGroupIdentifier:)`
+resolves relative to the *calling process's* own UID, so the host app
+(console user) and the two extensions (root) see two different
+directories for the same App Group identifier. Once `ReportingTimer`
+moved into a root process, a `config.json` written as the console user
+-- the only way the App Group container is reachable from outside root
+-- could never be read by anything that now looks for it. Living in
+`privilegedDirectory` instead sidesteps the per-UID question entirely,
+since that path is absolute. The App Group container itself is no
+longer used by anything in this codebase; the entitlement declaring it
+is left in place (removing it would mean re-registering each bundle
+ID's capabilities and regenerating its provisioning profile) but does
+nothing currently.
 
 **Why these three queues, not one shared in-memory object**: each System
 Extension macOS activates runs as its own OS process -- there is no

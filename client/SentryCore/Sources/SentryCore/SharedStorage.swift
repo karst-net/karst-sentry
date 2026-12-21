@@ -7,14 +7,6 @@ import Foundation
 /// extension, and the reporting pass that correlates and uploads them --
 /// see docs/ARCHITECTURE.md.
 public enum SharedStorage {
-    /// The App Group container -- still used for `AgentConfig`'s
-    /// `config.json` (see that file's own doc comment on why a standard
-    /// user being able to read, but not meaningfully abuse, its own
-    /// device token is fine), but no longer for the three queues below.
-    public static func containerURL(appGroup: String) -> URL? {
-        FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: appGroup)
-    }
-
     /// Root-owned, not the App Group container: found on real hardware
     /// (2026-12-21) that `containerURL(appGroup:)` resolves under the
     /// console user's own home directory -- fully writable there by the
