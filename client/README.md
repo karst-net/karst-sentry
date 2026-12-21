@@ -166,20 +166,40 @@ happened yet:
 
 ## Enrollment and config
 
-The app reads `config.json` from the shared App Group container
-(`AgentConfig.load`) — `device_id`, `token`, `collector_url`. Create a
-device on the collector's dashboard first (`POST /devices` there, or the
-form on its index page) to get a `device_id`/`token` pair, then write
-`config.json` into the App Group container, e.g. from Terminal once the
-app has run at least once (so the container exists):
+`KarstSentryFilter`'s `ReportingTimer` reads `config.json`
+(`AgentConfig.load`) — `device_id`, `token`, `collector_url` — from
+`SharedStorage.privilegedDirectory`, **not** the App Group container:
+found on real hardware (2026-12-21) enrolling a real test device that
+`containerURL(forSecurityApplicationGroupIdentifier:)` resolves per the
+*calling process's* own UID, so the host app (console user) and the two
+extensions (root) see two different directories for the same App Group
+identifier — writing `config.json` as yourself, the way this file used
+to say, can never reach a reader running as root. Create a device on the
+collector's dashboard first (`POST /devices` there, or the form on its
+index page) to get a `device_id`/`token` pair, then write `config.json`
+as root (`sudo`), e.g. from Terminal once either extension has run at
+least once (so `ensurePrivilegedDirectory()` has created the directory):
 
-```json
+```sh
+sudo tee "/Library/Application Support/net.karst.sentry/config.json" > /dev/null <<'EOF'
 {
   "device_id": "...",
   "token": "...",
   "collector_url": "https://sentry.example.com"
 }
+EOF
+sudo chmod 644 "/Library/Application Support/net.karst.sentry/config.json"
 ```
+
+`KarstSentryFilter` only reads this once, at process startup — after
+writing it, either wait for the OS to naturally restart that extension,
+or force it (`sudo kill <pid>`, found by `ps aux | grep KarstSentryFilter`)
+to pick it up immediately. **Found on real hardware (2026-12-21):
+killing the filter extension can briefly disrupt the Mac's own network
+connectivity** (plausibly `NEFilterProviderConfiguration.disableDefaultDrop`
+defaulting to `false`, meaning new flows are dropped while no filter
+provider is active) — expect a brief SSH/network hiccup immediately
+after, not a sign anything is actually broken.
 
 A `.pkg` installer that writes this file as part of installation (so the
 parent doing the install types it once, not via Terminal on the actual
