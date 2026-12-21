@@ -95,13 +95,22 @@ cd KarstSentryDNSProxy && swift build
 cd KarstSentryFilter && swift build
 ```
 
-These need the real `NetworkExtension`/`AppKit`/`SystemExtensions` SDKs,
-so they build only on macOS with Xcode installed — that's what CI
-verifies and `vm-mac` (Command Line Tools only) cannot.
+These need the real `NetworkExtension`/`AppKit`/`SystemExtensions` SDKs —
+turns out Command Line Tools alone is enough for that (unlike XCTest):
+confirmed by actually running `swift build` for all three on `vm-mac`
+(Command Line Tools only, macOS 26 beta, SDK `MacOSX27.0.sdk`), not just
+assumed. All three built clean (warnings only — a couple of Swift 6
+Sendable notes CI's older SDK reports as outright errors instead, since
+this Mac's SDK/toolchain is further ahead than any CI runner's). The two
+extension binaries (`KarstSentryDNSProxy`, `KarstSentryFilter`) were also
+run directly outside any extension host, briefly, by hand: neither
+crashes on launch, both just idle in their own `dispatchMain()` — the
+expected, uninformative result for a provider nothing has actually
+activated, but at least not an immediate crash either.
 
 As of this writing, all four packages (`SentryCore`, `KarstSentryStatus`,
 `KarstSentryDNSProxy`, `KarstSentryFilter`) build cleanly in CI on a real
-macos-15 runner. Getting there corrected several real API mistakes no
+macos-15 runner too. Getting there corrected several real API mistakes no
 amount of local review caught — wrong types (`NWHostEndpoint` doesn't
 exist in this SDK; `NEAppProxyUDPFlow`/`NEFilterSocketFlow` use
 `Network.NWEndpoint` instead), wrong argument labels
@@ -115,16 +124,19 @@ more informative than a summary here would be.
 
 ## What's still genuinely unverified
 
-Compiling and linking is not the same as working. None of the following
-has run on real hardware yet:
+Compiling, linking, and not crashing immediately on launch outside any
+extension host (all now confirmed, on both CI and real hardware) is
+still not the same as working. None of the following has actually
+happened yet:
 
 - Whether `DNSProxyProvider`/`FilterDataProvider`'s *runtime* behavior —
   verdict timing, when each completion handler actually fires, whether
   `.allow()` from `handleNewFlow` really does keep
   `handleInboundData`/`handleOutboundData` coming the way the comment in
-  `FilterDataProvider.swift` assumes — matches what compiles. CI proves
-  the overrides and types are real; it can't run a provider inside the
-  OS's own NetworkExtension host process the way real traffic would.
+  `FilterDataProvider.swift` assumes — matches what compiles. Nothing so
+  far has run a provider inside the OS's own NetworkExtension host
+  process the way real traffic would; that needs real activation, which
+  needs real signing (next item).
 - Whether `SystemExtensionActivator`'s activation requests actually
   succeed once a signed, notarized build exists — karst's own version of
   this file needed two additional entitlements
