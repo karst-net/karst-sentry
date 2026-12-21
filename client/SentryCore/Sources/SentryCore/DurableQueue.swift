@@ -29,7 +29,15 @@ public final class DurableQueue<Record: Codable> {
     public init(fileURL: URL) {
         self.fileURL = fileURL
         if !FileManager.default.fileExists(atPath: fileURL.path) {
-            FileManager.default.createFile(atPath: fileURL.path, contents: nil)
+            // Explicit 0o644, not whatever the creating process's umask
+            // would otherwise leave: `SharedStorage`'s privileged queues
+            // are meant to be world-readable but root-write-only
+            // regardless of which root process (DNS proxy extension,
+            // filter extension) happens to create the file first.
+            FileManager.default.createFile(
+                atPath: fileURL.path, contents: nil,
+                attributes: [.posixPermissions: 0o644]
+            )
         }
     }
 
@@ -63,6 +71,37 @@ public final class DurableQueue<Record: Codable> {
 
         var out = Data()
         for line in remaining {
+            out.append(contentsOf: line)
+            out.append(UInt8(ascii: "\n"))
+        }
+        try out.write(to: fileURL, options: .atomic)
+    }
+
+    /// Appends `records`, then trims from the front if the queue now
+    /// holds more than `maxCount` -- for a queue meant as a bounded,
+    /// rolling display log (see `SharedStorage.reportedLog`), never as
+    /// the durable source of truth plain `removeFirst`-driven draining
+    /// already guards elsewhere. Self-contained rather than calling
+    /// `append`/`removeFirst` in turn: both already take `lock`, which
+    /// is not reentrant.
+    public func appendCapped(_ records: [Record], maxCount: Int) throws {
+        guard !records.isEmpty else { return }
+        lock.lock()
+        defer { lock.unlock() }
+
+        let handle = try FileHandle(forWritingTo: fileURL)
+        try handle.seekToEnd()
+        for record in records {
+            var data = try encoder.encode(record)
+            data.append(UInt8(ascii: "\n"))
+            try handle.write(contentsOf: data)
+        }
+        try handle.close()
+
+        let lines = try parseLines(Data(contentsOf: fileURL))
+        guard lines.count > maxCount else { return }
+        var out = Data()
+        for line in lines.suffix(maxCount) {
             out.append(contentsOf: line)
             out.append(UInt8(ascii: "\n"))
         }

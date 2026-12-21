@@ -2,10 +2,12 @@
 // Copyright the karst-sentry contributors.
 
 /// Drains the DNS and flow queues the two extensions write to, correlates
-/// them, and appends the result to the upload queue. Meant to be driven
-/// by a periodic timer in the main app -- the one process in this system
-/// that runs continuously enough to hold a single long-lived
-/// `Correlator` and do the actual join (see docs/ARCHITECTURE.md).
+/// them, and appends the result to the upload queue. Driven by a
+/// periodic timer in `KarstSentryFilter`'s own `ReportingTimer` -- moved
+/// there from the main app (found on real hardware, 2026-12-21: running
+/// this from a standard-user-level process left its queues, and the
+/// ability to pause reporting, inside that same standard user's own
+/// reach) -- see docs/ARCHITECTURE.md.
 public final class CorrelationRunner {
     private let dnsQueue: DurableQueue<DNSRecord>
     private let flowQueue: DurableQueue<FlowRecord>
@@ -49,3 +51,8 @@ public final class CorrelationRunner {
         return flows.count
     }
 }
+
+/// See `Uploader`'s identical conformance and comment -- same reasoning,
+/// same reason it's needed (capturing this into `ReportingTimer`'s
+/// `Task { }` under Swift 6 strict concurrency).
+extension CorrelationRunner: @unchecked Sendable {}

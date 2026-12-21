@@ -28,9 +28,17 @@ It does **not** capture, by design:
 
 ## Who can see the data
 
-- The device's own user **cannot** see the collected data from the device.
-  The agent's app shows only a status indicator ("reporting is active"),
-  never the report contents.
+- The device's own user **can** see a bounded window of recent reported
+  events from the device itself — the agent's menu bar app's "Recent
+  activity" list. This is a deliberate choice, not an oversight: a tool
+  whose job is accountability is less defensible if the person being
+  watched cannot check what it has actually sent, and showing a rolling
+  window costs nothing a determined reader of this source code (see
+  "Why this repository is public" below) couldn't already infer from the
+  data model. What the device's own user cannot do is see further back
+  than that window, or anything from any *other* device — both need the
+  collector's own admin credential, which is never stored on this device
+  (see `AgentConfig`'s own doc comment).
 - Whoever holds the collector's admin credential can see everything for
   every device registered to that collector instance. In the first real
   deployment, that is one parent, for one device, registered to one
@@ -52,6 +60,26 @@ threat model to prevent (an administrator-level action is always able to
 discard any client-side control; this tool's job is to make the *normal*
 toggles unavailable to the monitored account, not to defend against a full
 reinstall).
+
+This used to be a narrower claim than the heading implied: capture itself
+needed admin auth to disable, as above, but the on-disk queues
+connecting the two System Extensions to the correlate-and-upload step,
+and that step's own on/off switch, lived entirely inside the agent's
+menu bar app — a standard-user-owned process, reading and writing files
+inside that same standard user's own App Group container. Found on real
+hardware (2026-12-21): a standard user could delete those `.jsonl` files
+directly, no admin rights needed, erasing unreported activity before it
+ever reached the collector, and quitting the app (one click, no prompt)
+stopped uploading entirely. Fixed by moving both the storage (now a
+root-owned directory, `SharedStorage.privilegedDirectory`) and the
+correlate-and-upload step itself (now `KarstSentryFilter`'s own
+`ReportingTimer`, not the host app) behind the same admin-auth boundary
+the System Extensions already had. The host app now only submits
+activation requests and reads (never writes) a capped, world-readable
+log of what's already been successfully reported, for the "Recent
+activity" display above — it has no access to anything not yet
+uploaded, and no way to stop the extensions from capturing, correlating,
+or uploading regardless of whether it's even running.
 
 ## Why this repository is public
 

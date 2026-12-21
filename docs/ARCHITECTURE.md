@@ -5,38 +5,67 @@
 ```
 managed device (e.g. macOS, standard user)         collector host
 ┌───────────────────────────────────────┐         ┌──────────────────────────┐
-│ DNS proxy extension (own OS process)   │         │ karst-sentry collector   │
-│  - every DNS query, forwarded upstream │         │  (own network, isolated  │
-│    intact                              │         │   from anything else on │
-│  - writes DNSRecord → dns-queue.jsonl ─┼─┐       │   the host)              │
-│                                         │ │       │                          │
-│ Filter extension (own OS process)      │ │ shared │  - /v1/devices/{id}/    │
-│  - every new flow: remote ip:port,     │ │  App   │    events (bearer auth) │
-│    proto, byte tally in/out            │ │ Group  │  - SQLite storage       │
-│  - writes FlowRecord → flow-queue.jsonl┼─┤  dir   │  - / dashboard (basic   │
-│                                         │ │        │    auth, admin-only)   │
-│ KarstSentry.app (menu bar, + a         │ │        └──────────────────────────┘
-│ background task on a timer)            │ │                 ▲
-│  - visible status only, no report data │ │                 │ HTTPS POST batch
-│  - drains both queues above, runs      │◄┘                 │
-│    Correlator, writes VisitEvent  ─────┼───────────────────┘
-│    → upload-queue.jsonl, then Uploader │
-│    drains that queue to the collector  │
+│ DNS proxy extension (own OS process,   │         │ karst-sentry collector   │
+│ root)                                  │         │  (own network, isolated  │
+│  - every DNS query, forwarded upstream │         │   from anything else on │
+│    intact                              │         │   the host)              │
+│  - writes DNSRecord → dns-queue.jsonl ─┼─┐       │                          │
+│                                         │ │       │  - /v1/devices/{id}/    │
+│ Filter extension (own OS process, root)│ │ root-  │    events (bearer auth) │
+│  - every new flow: remote ip:port,     │ │ owned  │  - SQLite storage       │
+│    proto, byte tally in/out            │ │ dir    │  - / dashboard (basic   │
+│  - writes FlowRecord → flow-queue.jsonl┼─┤ (0755, │    auth, admin-only)   │
+│  - ReportingTimer (own background      │ │ not    └──────────────────────────┘
+│    timer): drains both queues above,   │ │ the App         ▲
+│    runs Correlator, writes VisitEvent  │ │ Group           │ HTTPS POST batch
+│    → upload-queue.jsonl, then Uploader │◄┘ container)      │
+│    drains that queue to the collector,─┼───────────────────┘
+│    mirroring each upload into a capped │
+│    reported-log.jsonl in the same dir  │
+│                                         │
+│ KarstSentryStatus.app (menu bar,       │
+│ standard user, no root)                │
+│  - submits activation requests only    │
+│  - reads (never writes) reported-log   │
+│    .jsonl for "Recent activity"        │
 └───────────────────────────────────────┘
 ```
 
-**Why three separate on-disk queues, not one shared in-memory object**:
-each System Extension macOS activates runs as its own OS process -- there
-is no shared memory between `KarstSentryDNSProxy`, `KarstSentryFilter`, and
-the main app. A file in the shared App Group container, not an in-process
-`Correlator` instance, is what actually connects them. `SentryCore`'s
-`DurableQueue<Record>` is generic over exactly the three record types
-these three processes hand off: `DurableQueue<DNSRecord>` (written by the
-DNS proxy extension), `DurableQueue<FlowRecord>` (written by the filter
-extension), and `DurableQueue<VisitEvent>` (written by the main app,
-drained by `Uploader`). The main app is the one process that runs
-continuously enough to hold a single long-lived `Correlator` and do the
-actual join.
+**Why a root-owned directory, not the App Group container**: an App
+Group container resolves under the console user's own home directory --
+fully writable by that same standard user this tool exists to keep from
+tampering with its own capture history (found on real hardware,
+2026-12-21: deleting the queue files there took no admin rights at all).
+`SharedStorage.privilegedDirectory` is `/Library/Application
+Support/net.karst.sentry`, created and kept at `0755` by whichever
+extension gets there first (`ensurePrivilegedDirectory()`), with each
+file inside it at `0644` (`DurableQueue`'s own `init`): writable only by
+root (the two extensions), but still world-*readable*, since
+`reported-log.jsonl` is deliberately something the host app -- and so
+the monitored user -- can read (see docs/THREAT-MODEL.md). The App Group
+container is still used, but only for `AgentConfig`'s `config.json`,
+which was always meant to be readable by whoever is logged in.
+
+**Why these three queues, not one shared in-memory object**: each System
+Extension macOS activates runs as its own OS process -- there is no
+shared memory between `KarstSentryDNSProxy` and `KarstSentryFilter`. A
+file in `privilegedDirectory`, not an in-process `Correlator` instance,
+is what actually connects them. `SentryCore`'s `DurableQueue<Record>` is
+generic over exactly the three record types these processes hand off:
+`DurableQueue<DNSRecord>` (written by the DNS proxy extension),
+`DurableQueue<FlowRecord>` (written by the filter extension), and
+`DurableQueue<VisitEvent>` (written by the filter extension's own
+`ReportingTimer`, drained by `Uploader`).
+
+**Why `KarstSentryFilter`, not the host app, runs `ReportingTimer`**:
+moved here from the host app's own `ReportingLoop` (now deleted) for the
+same real-hardware finding above -- a standard user could stop reporting
+entirely with one click (Quit), no admin prompt, since the host app ran
+as that same standard user. The filter extension already runs as root
+and already runs continuously while traffic flows, so it is the one
+process in this system both positioned to hold a single long-lived
+`Correlator` and *not* reachable by the account this tool is meant to
+watch, closing that gap rather than just documenting around it.
 
 ## Why correlation happens on-device
 

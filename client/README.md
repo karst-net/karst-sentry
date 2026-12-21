@@ -23,17 +23,28 @@ gets compiler/linker feedback, not Xcode's UI.
   real (Command-Line-Tools-only) Mac — see "First: verify SentryCore on
   its own" below.
 - `KarstSentryStatus/` — the menu bar host app. AppKit (`NSStatusItem`),
-  not SwiftUI — matches `KarstStatus`'s proven shape. Also owns
+  not SwiftUI — matches `KarstStatus`'s proven shape. Owns
   `SystemExtensionActivator.swift` (submits the `OSSystemExtensionRequest`
   that activates the two extensions below — adapted from karst's own,
   which that project's comments describe as verified on real hardware)
-  and `ReportingLoop.swift` (correlation + upload, moved here unchanged).
+  and `NetworkExtensionConfigurator.swift` (tells the OS to actually
+  route DNS/flows to them once activated). Runs as the standard user,
+  with no root access and nothing it can disable — it does not
+  correlate or upload anything; see `KarstSentryFilter` below for why.
 - `KarstSentryDNSProxy/` — `NEDNSProxyProvider` System Extension,
   executable target (`main.swift` calls
   `NEProvider.startSystemExtensionMode()` + `dispatchMain()`, same as
   karst's `KarstPacketTunnel/main.swift`).
 - `KarstSentryFilter/` — `NEFilterDataProvider` System Extension, same
-  shape as `KarstSentryDNSProxy`.
+  shape as `KarstSentryDNSProxy`, plus `ReportingTimer.swift`: a
+  `DispatchSourceTimer`-driven periodic correlate-and-upload pass,
+  moved here from the host app's own (now deleted) `ReportingLoop` —
+  found on real hardware (2026-12-21) that running it in a
+  standard-user process let a standard user both delete the on-disk
+  queues directly and stop reporting with one click (Quit), neither
+  needing admin rights. Running it here, as root, against
+  `SharedStorage.privilegedDirectory` (also root-owned, see
+  docs/ARCHITECTURE.md) closes both.
 
 Each of the three non-`SentryCore` packages carries its own `Info.plist`
 and `.entitlements` file alongside `Package.swift` — `swift build` doesn't
