@@ -4,6 +4,7 @@
 package dashboard
 
 import (
+	"net/url"
 	"testing"
 	"time"
 
@@ -65,6 +66,49 @@ func TestBuildReportSpansFirstToLastSeen(t *testing.T) {
 	}
 	if !row.LastSeen.Equal(last) {
 		t.Errorf("expected LastSeen %v, got %v", last, row.LastSeen)
+	}
+}
+
+func TestBuildReportJoinsDistinctProtocolsPerDomain(t *testing.T) {
+	now := time.Now().UTC()
+	domain := "example.com"
+	events := []store.VisitEvent{
+		{TS: now, Domain: &domain, RemoteIP: "93.184.216.34", Proto: "TCP"},
+		{TS: now, Domain: &domain, RemoteIP: "93.184.216.34", Proto: "UDP"},
+		{TS: now, Domain: &domain, RemoteIP: "93.184.216.34", Proto: "TCP"},
+	}
+
+	report := buildReport(store.Device{}, events, 7)
+
+	if got := report.TopDomains[0].Protocols; got != "TCP, UDP" {
+		t.Errorf("expected deduplicated, sorted protocols \"TCP, UDP\", got %q", got)
+	}
+}
+
+func TestApplySortOrdersDomainsByRequestedColumn(t *testing.T) {
+	zebra := "zebra.com"
+	alpha := "alpha.com"
+	events := []store.VisitEvent{
+		// zebra.com has more bytes, but comes last alphabetically --
+		// chosen so the default sort (bytes) and an explicit domain-name
+		// sort disagree on the order, proving which one actually ran.
+		{TS: time.Now(), Domain: &zebra, RemoteIP: "1.1.1.1", BytesIn: 100, BytesOut: 0, Proto: "TCP"},
+		{TS: time.Now(), Domain: &alpha, RemoteIP: "2.2.2.2", BytesIn: 10, BytesOut: 0, Proto: "TCP"},
+	}
+	report := buildReport(store.Device{}, events, 7)
+
+	// Default (no query params): combined bytes, descending -- zebra
+	// (100) before alpha (10), unchanged from the pre-sorting behavior.
+	applySort(url.Values{}, &report)
+	if report.TopDomains[0].Domain != "zebra.com" {
+		t.Errorf("expected zebra.com first by default (highest combined bytes), got %q", report.TopDomains[0].Domain)
+	}
+
+	// Explicit ascending sort by domain name: alpha before zebra.
+	report = buildReport(store.Device{}, events, 7)
+	applySort(url.Values{"dsort": {"domain"}, "ddir": {"asc"}}, &report)
+	if report.TopDomains[0].Domain != "alpha.com" {
+		t.Errorf("expected alpha.com first when sorting by domain ascending, got %q", report.TopDomains[0].Domain)
 	}
 }
 
