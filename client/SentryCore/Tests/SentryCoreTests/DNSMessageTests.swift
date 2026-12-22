@@ -60,4 +60,25 @@ struct DNSMessageTests {
     @Test func tooShortPacketReturnsNil() {
         #expect(DNSMessage(packet: Data([0x00, 0x01])) == nil)
     }
+
+    /// Response header + question + one AAAA answer RR for
+    /// 2606:4700:0:0:0:0:6812:b07e -- a real Cloudflare-fronted address
+    /// seen on real hardware (2026-12-22), chosen because its middle
+    /// zero groups are exactly what RFC 5952 compresses to `::` and
+    /// what the uncompressed formatter this test guards against got
+    /// wrong.
+    static let aaaaResponsePacket: [UInt8] = responseHeader + queryPacket[12...] + [
+        0xC0, 0x0C, // NAME: pointer to offset 12
+        0x00, 0x1C, // TYPE AAAA (28)
+        0x00, 0x01, // CLASS IN
+        0x00, 0x00, 0x00, 0x3C, // TTL 60
+        0x00, 0x10, // RDLENGTH 16
+        0x26, 0x06, 0x47, 0x00, 0x00, 0x00, 0x00, 0x00,
+        0x00, 0x00, 0x00, 0x00, 0x68, 0x12, 0xb0, 0x7e,
+    ]
+
+    @Test func parsesAAAAAnswerInRFC5952CanonicalForm() {
+        let message = DNSMessage(packet: Data(Self.aaaaResponsePacket))
+        #expect(message?.answerAddresses == ["2606:4700::6812:b07e"])
+    }
 }

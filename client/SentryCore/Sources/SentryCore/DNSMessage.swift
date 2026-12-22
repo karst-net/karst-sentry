@@ -2,6 +2,11 @@
 // Copyright the karst-sentry contributors.
 
 import Foundation
+#if canImport(Darwin)
+import Darwin
+#else
+import Glibc
+#endif
 
 /// A minimal DNS message parser (RFC 1035 §4.1), covering exactly what
 /// the DNS proxy extension needs: the queried name, and any A/AAAA
@@ -111,20 +116,33 @@ public struct DNSMessage {
         return (labels.joined(separator: "."), afterFirstPointer ?? offset)
     }
 
-    /// Not RFC 5952 canonical form (no `::` zero-compression). Known
-    /// prototype limitation: `Correlator` matches IPv6 addresses by exact
-    /// string equality, and the OS's own endpoint strings may be
-    /// zero-compressed, so an IPv6 flow may fail to correlate even when
-    /// its address did appear in a DNS answer. IPv4 is unaffected (dotted
-    /// decimal has one canonical form). Fixing this means normalizing
-    /// both sides to the same form before comparing -- worth doing before
-    /// this is relied on for IPv6-heavy networks.
+    /// RFC 5952 canonical form (zero-compressed, via `inet_ntop` rather
+    /// than hand-rolled grouping). Found on real hardware (2026-12-22):
+    /// `Correlator` matches IPv6 addresses by exact string equality, and
+    /// an earlier version of this function joined each 16-bit group as
+    /// plain hex with no `::` compression -- the OS's own endpoint
+    /// strings (what a flow's remote IP is compared against, built from
+    /// `Network.NWEndpoint.Host`'s own description, itself backed by
+    /// `inet_ntop`) are canonical, so almost every real IPv6 flow failed
+    /// to correlate even when its address had appeared in a DNS answer
+    /// moments before -- confirmed on-device: the dashboard showed raw
+    /// IP addresses for nearly everything rather than the domains they
+    /// actually resolved from. `inet_ntop` is what produces the same
+    /// canonical form the OS itself does, rather than re-deriving the
+    /// compression rule by hand and risking it not matching exactly.
     private static func formatIPv6(_ bytes: [UInt8]) -> String {
-        var groups: [String] = []
-        for i in stride(from: 0, to: 16, by: 2) {
-            let value = Int(bytes[i]) << 8 | Int(bytes[i + 1])
-            groups.append(String(value, radix: 16))
+        var addr = in6_addr()
+        withUnsafeMutableBytes(of: &addr) { dest in
+            dest.copyBytes(from: bytes)
         }
-        return groups.joined(separator: ":")
+        var buf = [CChar](repeating: 0, count: Int(INET6_ADDRSTRLEN))
+        guard inet_ntop(AF_INET6, &addr, &buf, socklen_t(INET6_ADDRSTRLEN)) != nil else {
+            // Can't happen for a fixed 16-byte address, but fall back to
+            // the old, merely-uncompressed-not-wrong representation
+            // rather than silently dropping the address.
+            return bytes.map { String(format: "%02x", $0) }.joined()
+        }
+        let nullIndex = buf.firstIndex(of: 0) ?? buf.count
+        return String(decoding: buf[..<nullIndex].map { UInt8(bitPattern: $0) }, as: UTF8.self)
     }
 }
