@@ -1,0 +1,38 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- SPDX-License-Identifier: MIT OR Apache-2.0 -->
+<!-- Copyright the karst-sentry contributors. -->
+<!--
+  A LaunchAgent, not a LaunchDaemon: this needs a GUI session (it draws
+  the NSStatusItem), which only a per-user LaunchAgent gets. Installed
+  at /Library/LaunchAgents/ (root-owned), not ~/Library/LaunchAgents/
+  (user-owned, and so removable by that same user) — launchd loads
+  anything in the system-wide location for every user who logs in,
+  standard account included, the same way the rest of this project's
+  tamper resistance works: not writable by the account it's meant to
+  be visible to. See client/README.md's "Installing" section.
+
+  KeepAlive relaunches it immediately on any exit, deliberate or not —
+  found on real hardware (2026-12-22) that without this, clicking the
+  now-removed "Quit" menu item made the status icon vanish until
+  someone opened the app again by hand, defeating the point of an
+  always-visible indicator. This closes that the same way force-quitting
+  from Activity Monitor, or any other way the process could end, is
+  closed too: by never actually staying ended.
+-->
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>Label</key>
+	<string>net.karst.sentry.status</string>
+	<key>ProgramArguments</key>
+	<array>
+		<string>/Applications/KarstSentryStatus.app/Contents/MacOS/KarstSentryStatus</string>
+	</array>
+	<key>RunAtLoad</key>
+	<true/>
+	<key>KeepAlive</key>
+	<true/>
+	<key>ProcessType</key>
+	<string>Interactive</string>
+</dict>
+</plist>
