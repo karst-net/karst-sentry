@@ -62,7 +62,7 @@ func Handler(s *store.Store, adminUser, adminPass string) http.Handler {
 			return
 		}
 
-		since, until, rangeKey := resolveTimeRange(r.URL.Query())
+		since, until, sinceStr, untilStr := resolveTimeRange(r.URL.Query())
 		events, err := s.QueryEvents(id, since, until)
 		if err != nil {
 			http.Error(w, "internal error", http.StatusInternalServerError)
@@ -71,21 +71,13 @@ func Handler(s *store.Store, adminUser, adminPass string) http.Handler {
 
 		days := int(until.Sub(since).Hours()/24) + 1
 		report := buildReport(device, events, days)
-		report.RangeLabel = rangeLabel(rangeKey)
-		report.Ranges = buildRanges(r.URL.Query(), rangeKey)
+		report.RangeStart = sinceStr
+		report.RangeEnd = untilStr
+		report.FilterHidden = sortHiddenFields(r.URL.Query())
 		applySort(r.URL.Query(), &report)
 		if err := deviceTemplate.Execute(w, report); err != nil {
 			http.Error(w, "render error", http.StatusInternalServerError)
 		}
-	})
-
-	mux.HandleFunc("POST /devices/{id}/clear", func(w http.ResponseWriter, r *http.Request) {
-		id := r.PathValue("id")
-		if err := s.DeleteEvents(id); err != nil {
-			http.Error(w, "internal error", http.StatusInternalServerError)
-			return
-		}
-		http.Redirect(w, r, "/devices/"+id, http.StatusSeeOther)
 	})
 
 	return basicAuth(adminUser, adminPass, mux)
@@ -136,7 +128,6 @@ type daySummary struct {
 type deviceReport struct {
 	Device      store.Device
 	Days        int
-	RangeLabel  string
 	TotalVisits int
 	TopDomains  []domainSummary
 	Timeline    []daySummary
@@ -145,15 +136,34 @@ type deviceReport struct {
 	// current sort query params, not just the events.
 	DomainHeaders []sortHeader
 	DayHeaders    []sortHeader
-	// The row of time-range links (Today/Yesterday/7d/30d/All) above
-	// the tables -- also built outside buildReport, same reason.
-	Ranges []rangeLink
+	// The resolved window, formatted for a datetime-local input's value
+	// attribute -- set outside buildReport, since it depends on the
+	// request's query params, not just the events.
+	RangeStart string
+	RangeEnd   string
+	// Hidden inputs needed so submitting the date-range filter form (a
+	// plain GET) doesn't silently drop whatever column sort was already
+	// selected.
+	FilterHidden []hiddenField
 }
 
-type rangeLink struct {
-	Label  string
-	Href   string
-	Active bool
+// hiddenField is one <input type=hidden> carried through the date-range
+// filter form.
+type hiddenField struct {
+	Name  string
+	Value string
+}
+
+// sortHiddenFields carries the current column-sort query params through
+// as hidden form fields, so changing the date range doesn't reset them.
+func sortHiddenFields(q url.Values) []hiddenField {
+	var fields []hiddenField
+	for _, name := range []string{"dsort", "ddir", "tsort", "tdir"} {
+		if v := q.Get(name); v != "" {
+			fields = append(fields, hiddenField{Name: name, Value: v})
+		}
+	}
+	return fields
 }
 
 // sortHeader is one clickable column header: its label, the link that
@@ -273,83 +283,42 @@ var dayColumns = []sortColumn[daySummary]{
 	{"protocol", "Protocol", func(a, b daySummary) bool { return a.Protocols < b.Protocols }},
 }
 
-type timeRangeOption struct {
-	key   string
-	label string
-}
+// dateTimeLocalLayout matches the value an HTML `<input type=
+// datetime-local>` submits (and expects back in its `value` attribute):
+// no timezone, which this package always treats as UTC.
+const dateTimeLocalLayout = "2006-01-02T15:04"
 
-// The presets behind the dashboard's Today/Yesterday/etc. links.
-// "7d" is first in query-param terms (the pre-existing default), but
-// listed here in the order it should read left to right.
-var timeRangeOptions = []timeRangeOption{
-	{"today", "Today"},
-	{"yesterday", "Yesterday"},
-	{"7d", "Last 7 days"},
-	{"30d", "Last 30 days"},
-	{"all", "All time"},
-}
-
-func rangeLabel(key string) string {
-	for _, opt := range timeRangeOptions {
-		if opt.key == key {
-			return opt.label
-		}
-	}
-	return key
-}
-
-// resolveTimeRange turns a `range` query param into a concrete
-// [since, until) window, in UTC day boundaries. Plain arithmetic
-// against the existing indexed (device_id, ts) column -- at a single
-// family's traffic volume this is a cheap range scan either way, so a
-// dedicated time-series store would be solving a problem this doesn't
-// have yet; revisit only if event volume or query patterns actually
-// make this scan show up as slow.
-func resolveTimeRange(q url.Values) (since, until time.Time, key string) {
-	key = q.Get("range")
+// resolveTimeRange turns the `start`/`end` query params (HTML
+// datetime-local values, interpreted as UTC) into a concrete
+// [since, until) window, defaulting to the last 7 days when either is
+// absent or unparsable. Also returns both bounds formatted back into
+// datetime-local form, so the filter form's inputs can show exactly the
+// window that was actually applied. Plain arithmetic against the
+// existing indexed (device_id, ts) column -- at a single family's
+// traffic volume this is a cheap range scan either way, so a dedicated
+// time-series store would be solving a problem this doesn't have yet;
+// revisit only if event volume or query patterns actually make this
+// scan show up as slow.
+func resolveTimeRange(q url.Values) (since, until time.Time, sinceStr, untilStr string) {
 	now := time.Now().UTC()
 	// QueryEvents' upper bound is exclusive at one-second resolution;
 	// padding "now" forward keeps an event timestamped in the same
 	// second as this request from racing the boundary.
 	nowPadded := now.Add(time.Minute)
-	today := time.Date(now.Year(), now.Month(), now.Day(), 0, 0, 0, 0, time.UTC)
 
-	switch key {
-	case "today":
-		return today, nowPadded, key
-	case "yesterday":
-		return today.AddDate(0, 0, -1), today, key
-	case "30d":
-		return nowPadded.AddDate(0, 0, -30), nowPadded, key
-	case "all":
-		return time.Unix(0, 0).UTC(), nowPadded, key
-	default:
-		return nowPadded.AddDate(0, 0, -7), nowPadded, "7d"
+	since = nowPadded.AddDate(0, 0, -7)
+	until = nowPadded
+	if v := q.Get("start"); v != "" {
+		if t, err := time.Parse(dateTimeLocalLayout, v); err == nil {
+			since = t.UTC()
+		}
 	}
-}
-
-// buildRanges renders the clickable range links, carrying over
-// whatever sort the user already had selected so switching the time
-// window doesn't also silently reset how the tables are sorted.
-func buildRanges(q url.Values, activeKey string) []rangeLink {
-	links := make([]rangeLink, 0, len(timeRangeOptions))
-	for _, opt := range timeRangeOptions {
-		v := url.Values{}
-		if opt.key != "7d" { // the default: omitting it keeps the URL plain
-			v.Set("range", opt.key)
+	if v := q.Get("end"); v != "" {
+		if t, err := time.Parse(dateTimeLocalLayout, v); err == nil {
+			until = t.UTC()
 		}
-		for _, k := range []string{"dsort", "ddir", "tsort", "tdir"} {
-			if val := q.Get(k); val != "" {
-				v.Set(k, val)
-			}
-		}
-		href := "?"
-		if encoded := v.Encode(); encoded != "" {
-			href = "?" + encoded
-		}
-		links = append(links, rangeLink{Label: opt.label, Href: href, Active: opt.key == activeKey})
 	}
-	return links
+	return since, until, since.Format(dateTimeLocalLayout), until.Format(dateTimeLocalLayout)
 }
 
 // applySort reads this request's sort query params (dsort/ddir for the
@@ -448,8 +417,11 @@ func buildHeaders[T any](
 		if other := q.Get(otherDirKey); other != "" {
 			v.Set(otherDirKey, other)
 		}
-		if rng := q.Get("range"); rng != "" {
-			v.Set("range", rng)
+		if start := q.Get("start"); start != "" {
+			v.Set("start", start)
+		}
+		if end := q.Get("end"); end != "" {
+			v.Set("end", end)
 		}
 		headers = append(headers, sortHeader{Label: c.label, Href: "?" + v.Encode(), Indicator: indicator})
 	}
@@ -524,12 +496,8 @@ const style = `<style>
   tbody tr:hover { background: var(--row-hover); }
   td:first-child { white-space: normal; word-break: break-word; }
   .empty { color: var(--muted); text-align: center; padding: 1.5rem; }
-  .ranges { display: flex; gap: .4rem; margin-bottom: 1rem; flex-wrap: wrap; }
-  .ranges a {
-    padding: .3rem .7rem; border-radius: 999px; border: 1px solid var(--border);
-    color: var(--text); text-decoration: none; font-size: .85rem; background: var(--panel);
-  }
-  .ranges a.active { background: var(--accent); border-color: var(--accent); color: #fff; }
+  .filter { display: flex; gap: .75rem; align-items: flex-end; flex-wrap: wrap; margin-bottom: 1rem; }
+  .filter label { display: flex; flex-direction: column; gap: .25rem; font-size: .8rem; color: var(--muted); }
   .pill {
     display: inline-block; padding: .1rem .5rem; border-radius: 999px;
     background: var(--accent-soft); color: var(--accent); font-size: .8rem;
@@ -539,13 +507,10 @@ const style = `<style>
     background: var(--panel); color: var(--text); font: inherit; cursor: pointer; text-decoration: none;
   }
   a.button:hover, button:hover { background: var(--row-hover); }
-  button.danger { color: #c0392b; border-color: #e0a89f; }
-  button.danger:hover { background: #fdeeec; }
-  input[type=text] {
+  input[type=text], input[type=datetime-local] {
     padding: .5rem .6rem; border-radius: 8px; border: 1px solid var(--border);
     background: var(--panel); color: var(--text); font: inherit;
   }
-  form.inline { display: inline; }
   ul.devices { list-style: none; margin: 0; padding: 0; }
   ul.devices li {
     padding: .75rem 1rem; border-top: 1px solid var(--border);
@@ -603,17 +568,16 @@ var deviceTemplate = template.Must(template.New("device").Funcs(funcs).Parse(`
 <div class="toolbar">
   <div>
     <h1>{{.Device.Name}}</h1>
-    <p class="subtitle">{{.RangeLabel}}: {{.TotalVisits}} visits.</p>
+    <p class="subtitle">{{.TotalVisits}} visits from {{.RangeStart}} to {{.RangeEnd}} (UTC).</p>
   </div>
-  <form class="inline" method="POST" action="/devices/{{.Device.ID}}/clear"
-        onsubmit="return confirm('Permanently delete all history for {{.Device.Name}}? This cannot be undone.');">
-    <button type="submit" class="danger">Clear history</button>
-  </form>
 </div>
 
-<div class="ranges">
-{{range .Ranges}}<a href="{{.Href}}"{{if .Active}} class="active"{{end}}>{{.Label}}</a>{{end}}
-</div>
+<form class="filter" method="GET" action="/devices/{{.Device.ID}}">
+  <label>From <input type="datetime-local" name="start" value="{{.RangeStart}}" required></label>
+  <label>To <input type="datetime-local" name="end" value="{{.RangeEnd}}" required></label>
+  {{range .FilterHidden}}<input type="hidden" name="{{.Name}}" value="{{.Value}}">{{end}}
+  <button type="submit">Apply</button>
+</form>
 
 <h2>Top domains by data transferred</h2>
 <div class="panel">
