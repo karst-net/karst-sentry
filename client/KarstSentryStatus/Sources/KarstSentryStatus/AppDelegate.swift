@@ -2,13 +2,11 @@
 // Copyright the karst-sentry contributors.
 
 import AppKit
-import SentryCore
 import os.log
 
 /// The whole app: one `NSStatusItem` whose menu explains that reporting
-/// is active and shows the most recent events actually reported (see
-/// docs/THREAT-MODEL.md on why that's shown, not hidden). No window, no
-/// Dock icon -- `main.swift` sets `.accessory` activation policy.
+/// is active. No window, no Dock icon -- `main.swift` sets `.accessory`
+/// activation policy.
 ///
 /// This app no longer does any of the actual capturing, correlating, or
 /// uploading -- that moved to `KarstSentryFilter`'s own `ReportingTimer`
@@ -20,15 +18,11 @@ import os.log
 /// reporting: the two System Extensions capture, correlate, and upload
 /// independently of whether this process is even running, and a
 /// standard user account can't disable those -- see docs/THREAT-MODEL.md.
-/// All this app still does is ask macOS to activate/configure them, and
-/// read-only display what they've already reported.
-final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
+/// All this app still does is ask macOS to activate/configure them; it
+/// no longer displays anything from `SharedStorage.reportedLog()` -- the
+/// collector's own dashboard is where report contents are reviewed.
+final class AppDelegate: NSObject, NSApplicationDelegate {
     private static let log = OSLog(subsystem: "net.karst.sentry.status", category: "app")
-
-    /// How many of the most recent reported events to show -- a small
-    /// slice of `SharedStorage.reportedLog()`'s own (larger) cap, since
-    /// this renders as plain `NSMenuItem`s, not a scrollable list.
-    private static let recentActivityItemCount = 10
 
     /// `KarstSentryDNSProxy`/`KarstSentryFilter`'s own `Info.plist`
     /// `CFBundleIdentifier` values -- activation needs the real bundle,
@@ -40,13 +34,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     ]
 
     private let statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
-    private let recentActivityMenu = NSMenu()
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         if let button = statusItem.button {
             button.image = NSImage(systemSymbolName: "eye.circle", accessibilityDescription: "karst-sentry")
         }
-        recentActivityMenu.delegate = self
         statusItem.menu = buildMenu()
 
         // Runs at every launch, not only on first install: cheap once
@@ -85,10 +77,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         menu.addItem(disabledItem("Karst Sentry"))
         menu.addItem(disabledItem("Network activity reporting is active"))
         menu.addItem(disabledItem("on this Mac."))
-        menu.addItem(.separator())
-        let recentActivityItem = NSMenuItem(title: "Recent activity", action: nil, keyEquivalent: "")
-        recentActivityItem.submenu = recentActivityMenu
-        menu.addItem(recentActivityItem)
         // Deliberately no "Quit" item. Quitting this app would be
         // harmless -- see this file's own header comment -- but a
         // one-click "Quit" sitting right under text explaining that
@@ -98,48 +86,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         // her own session; nothing here stops that, and nothing needs
         // to, since it wouldn't touch the System Extensions either way.
         return menu
-    }
-
-    /// Populated lazily, right before the submenu is actually shown,
-    /// rather than kept continuously up to date -- this app has nothing
-    /// else that needs to poll `reportedLog()` on a timer, and a stale
-    /// menu the user never opened costs nothing.
-    func menuNeedsUpdate(_ menu: NSMenu) {
-        guard menu === recentActivityMenu else { return }
-        menu.removeAllItems()
-
-        let events = (try? SharedStorage.reportedLog().pending()) ?? []
-        guard !events.isEmpty else {
-            menu.addItem(disabledItem("Nothing reported yet."))
-            return
-        }
-
-        for event in events.suffix(Self.recentActivityItemCount).reversed() {
-            menu.addItem(disabledItem(Self.describe(event)))
-        }
-    }
-
-    private static let byteFormatter: ByteCountFormatter = {
-        let formatter = ByteCountFormatter()
-        formatter.countStyle = .binary
-        return formatter
-    }()
-
-    private static let relativeDateFormatter: RelativeDateTimeFormatter = {
-        let formatter = RelativeDateTimeFormatter()
-        formatter.unitsStyle = .abbreviated
-        return formatter
-    }()
-
-    /// E.g. "2m ago -- example.com (1.2 KB)" or, when correlation found
-    /// no matching DNS answer, "2m ago -- 93.184.216.34:443 (412 bytes)".
-    private static func describe(_ event: VisitEvent) -> String {
-        let when = relativeDateFormatter.localizedString(
-            for: Date(timeIntervalSince1970: TimeInterval(event.ts)), relativeTo: Date()
-        )
-        let destination = event.domain ?? "\(event.remoteIP):\(event.port)"
-        let bytes = byteFormatter.string(fromByteCount: event.bytesIn + event.bytesOut)
-        return "\(when) -- \(destination) (\(bytes))"
     }
 
     private func disabledItem(_ title: String) -> NSMenuItem {
