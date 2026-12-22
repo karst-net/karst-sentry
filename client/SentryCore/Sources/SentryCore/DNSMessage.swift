@@ -13,6 +13,12 @@ import Foundation
 /// This lives in SentryCore (not the extension target) specifically so
 /// it's plain Foundation code, unit-testable without Xcode or a Mac.
 public struct DNSMessage {
+    /// The message header's 16-bit ID (RFC 1035 §4.1.1) -- a resolver's
+    /// response carries the same ID as the query it answers, which is
+    /// what lets a single shared upstream connection, multiplexing many
+    /// concurrent flows' queries, match each response back to the flow
+    /// that sent it.
+    public let transactionID: UInt16
     /// The question section's name, if the message has exactly one
     /// question (the overwhelmingly common case for both queries and the
     /// matching response).
@@ -23,6 +29,8 @@ public struct DNSMessage {
     public init?(packet: Data) {
         let bytes = [UInt8](packet)
         guard bytes.count >= 12 else { return nil }
+
+        self.transactionID = UInt16(bytes[0]) << 8 | UInt16(bytes[1])
 
         let qdcount = Int(bytes[4]) << 8 | Int(bytes[5])
         let ancount = Int(bytes[6]) << 8 | Int(bytes[7])
