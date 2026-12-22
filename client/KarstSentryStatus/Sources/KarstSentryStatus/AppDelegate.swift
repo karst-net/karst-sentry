@@ -82,24 +82,21 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     private func buildMenu() -> NSMenu {
         let menu = NSMenu()
+        menu.addItem(disabledItem("Karst Sentry"))
         menu.addItem(disabledItem("Network activity reporting is active"))
         menu.addItem(disabledItem("on this Mac."))
-        menu.addItem(.separator())
-        menu.addItem(disabledItem("The System Extensions that capture,"))
-        menu.addItem(disabledItem("correlate, and upload it run"))
-        menu.addItem(disabledItem("independently of this app, and require"))
-        menu.addItem(disabledItem("administrator authentication to disable"))
-        menu.addItem(disabledItem("-- not available from a standard user"))
-        menu.addItem(disabledItem("account. Quitting this app changes"))
-        menu.addItem(disabledItem("nothing about that."))
         menu.addItem(.separator())
         let recentActivityItem = NSMenuItem(title: "Recent activity", action: nil, keyEquivalent: "")
         recentActivityItem.submenu = recentActivityMenu
         menu.addItem(recentActivityItem)
-        menu.addItem(.separator())
-        menu.addItem(disabledItem("Source: github.com/karst-net/karst-sentry"))
-        menu.addItem(.separator())
-        menu.addItem(withTitle: "Quit", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
+        // Deliberately no "Quit" item. Quitting this app would be
+        // harmless -- see this file's own header comment -- but a
+        // one-click "Quit" sitting right under text explaining that
+        // monitoring is active reads as an invitation to try, on a Mac
+        // whose whole point is a visible, not-hideable status icon. She
+        // can still force-quit via Activity Monitor like any process in
+        // her own session; nothing here stops that, and nothing needs
+        // to, since it wouldn't touch the System Extensions either way.
         return menu
     }
 

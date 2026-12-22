@@ -214,11 +214,30 @@ hardware under your own admin account:
    and approve the Network Extensions in System Settings (requires admin
    auth — this is the one-time step that can't be done from the
    monitored account, which is the point).
-2. Log into the monitored standard-user account and confirm the menu bar
+2. Install `KarstSentryStatus/net.karst.sentry.status.plist` as a
+   LaunchAgent so the status icon is always running, not just whenever
+   someone happens to have opened the app — found on real hardware
+   (2026-12-22), without this, exiting the app any way at all (the
+   menu's own now-removed "Quit" item, Activity Monitor, a crash, a
+   kill) just left it gone until someone reopened it by hand, which
+   defeats the point of a visible, not-hideable indicator:
+   ```sh
+   sudo cp KarstSentryStatus/net.karst.sentry.status.plist /Library/LaunchAgents/
+   sudo chown root:wheel /Library/LaunchAgents/net.karst.sentry.status.plist
+   sudo chmod 644 /Library/LaunchAgents/net.karst.sentry.status.plist
+   ```
+   Loads automatically for every user at their next login (system-wide
+   LaunchAgents are per-user but not per-account to install). For a
+   session that's already open, load it immediately instead of waiting
+   for the next login:
+   ```sh
+   launchctl bootstrap gui/$(id -u) /Library/LaunchAgents/net.karst.sentry.status.plist
+   ```
+3. Log into the monitored standard-user account and confirm the menu bar
    icon appears and the extensions show as active under System Settings
    (visible, as intended — see `KarstSentryStatus/AppDelegate.swift`'s
    menu).
-3. From that same standard-user session, try toggling the Network
+4. From that same standard-user session, try toggling the Network
    Extension off in System Settings — it should demand admin
    authentication and fail without it. That's the actual test of the
    tamper-resistance property this whole design depends on; do it before
