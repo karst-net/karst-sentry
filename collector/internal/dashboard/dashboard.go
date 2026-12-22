@@ -10,7 +10,9 @@ import (
 	"fmt"
 	"html/template"
 	"net/http"
+	"net/url"
 	"sort"
+	"strings"
 	"time"
 
 	"github.com/karst-net/karst-sentry/collector/internal/store"
@@ -73,6 +75,7 @@ func Handler(s *store.Store, adminUser, adminPass string) http.Handler {
 		}
 
 		report := buildReport(device, events, days)
+		applySort(r.URL.Query(), &report)
 		if err := deviceTemplate.Execute(w, report); err != nil {
 			http.Error(w, "render error", http.StatusInternalServerError)
 		}
@@ -103,20 +106,24 @@ func basicAuth(user, pass string, next http.Handler) http.Handler {
 type domainSummary struct {
 	Domain    string
 	Visits    int
+	Protocols string
 	BytesIn   int64
 	BytesOut  int64
 	FirstSeen time.Time
 	LastSeen  time.Time
+	protoSet  map[string]bool
 }
 
 // daySummary is one row of a device's day-by-day timeline.
 type daySummary struct {
 	Day       string
 	Visits    int
+	Protocols string
 	BytesIn   int64
 	BytesOut  int64
 	FirstSeen time.Time
 	LastSeen  time.Time
+	protoSet  map[string]bool
 }
 
 type deviceReport struct {
@@ -125,6 +132,21 @@ type deviceReport struct {
 	TotalVisits int
 	TopDomains  []domainSummary
 	Timeline    []daySummary
+	// Rendered, ready-to-link column headers for each table -- built by
+	// applySort, not buildReport, since they depend on the request's
+	// current sort query params, not just the events.
+	DomainHeaders []sortHeader
+	DayHeaders    []sortHeader
+}
+
+// sortHeader is one clickable column header: its label, the link that
+// applies (or reverses) sorting by that column, and an indicator
+// ("▲"/"▼") shown only on whichever column the table is currently
+// sorted by.
+type sortHeader struct {
+	Label     string
+	Href      string
+	Indicator string
 }
 
 func buildReport(device store.Device, events []store.VisitEvent, days int) deviceReport {
@@ -139,12 +161,13 @@ func buildReport(device store.Device, events []store.VisitEvent, days int) devic
 
 		d := byDomain[domain]
 		if d == nil {
-			d = &domainSummary{Domain: domain, FirstSeen: e.TS, LastSeen: e.TS}
+			d = &domainSummary{Domain: domain, FirstSeen: e.TS, LastSeen: e.TS, protoSet: map[string]bool{}}
 			byDomain[domain] = d
 		}
 		d.Visits++
 		d.BytesIn += e.BytesIn
 		d.BytesOut += e.BytesOut
+		d.protoSet[e.Proto] = true
 		if e.TS.Before(d.FirstSeen) {
 			d.FirstSeen = e.TS
 		}
@@ -155,12 +178,13 @@ func buildReport(device store.Device, events []store.VisitEvent, days int) devic
 		day := e.TS.Format("2006-01-02")
 		dy := byDay[day]
 		if dy == nil {
-			dy = &daySummary{Day: day, FirstSeen: e.TS, LastSeen: e.TS}
+			dy = &daySummary{Day: day, FirstSeen: e.TS, LastSeen: e.TS, protoSet: map[string]bool{}}
 			byDay[day] = dy
 		}
 		dy.Visits++
 		dy.BytesIn += e.BytesIn
 		dy.BytesOut += e.BytesOut
+		dy.protoSet[e.Proto] = true
 		if e.TS.Before(dy.FirstSeen) {
 			dy.FirstSeen = e.TS
 		}
@@ -171,6 +195,7 @@ func buildReport(device store.Device, events []store.VisitEvent, days int) devic
 
 	var topDomains []domainSummary
 	for _, d := range byDomain {
+		d.Protocols = joinSortedProtocols(d.protoSet)
 		topDomains = append(topDomains, *d)
 	}
 	sort.Slice(topDomains, func(i, j int) bool {
@@ -179,6 +204,7 @@ func buildReport(device store.Device, events []store.VisitEvent, days int) devic
 
 	var timeline []daySummary
 	for _, dy := range byDay {
+		dy.Protocols = joinSortedProtocols(dy.protoSet)
 		timeline = append(timeline, *dy)
 	}
 	sort.Slice(timeline, func(i, j int) bool { return timeline[i].Day > timeline[j].Day })
@@ -190,6 +216,145 @@ func buildReport(device store.Device, events []store.VisitEvent, days int) devic
 		TopDomains:  topDomains,
 		Timeline:    timeline,
 	}
+}
+
+func joinSortedProtocols(seen map[string]bool) string {
+	protos := make([]string, 0, len(seen))
+	for p := range seen {
+		protos = append(protos, p)
+	}
+	sort.Strings(protos)
+	return strings.Join(protos, ", ")
+}
+
+// domainColumns and dayColumns name every sortable column, in the order
+// their header cells appear, mapping each to a less-than comparison
+// over two rows -- "query key" -> ("display label", comparison). The
+// same ordered-pairs shape for both tables so applySort's header-
+// building logic doesn't need to know their columns are different.
+type sortColumn[T any] struct {
+	key   string
+	label string
+	less  func(a, b T) bool
+}
+
+var domainColumns = []sortColumn[domainSummary]{
+	{"domain", "Domain", func(a, b domainSummary) bool { return a.Domain < b.Domain }},
+	{"visits", "Visits", func(a, b domainSummary) bool { return a.Visits < b.Visits }},
+	{"when", "When", func(a, b domainSummary) bool { return a.FirstSeen.Before(b.FirstSeen) }},
+	{"downloaded", "Downloaded", func(a, b domainSummary) bool { return a.BytesIn < b.BytesIn }},
+	{"uploaded", "Uploaded", func(a, b domainSummary) bool { return a.BytesOut < b.BytesOut }},
+	{"protocol", "Protocol", func(a, b domainSummary) bool { return a.Protocols < b.Protocols }},
+}
+
+var dayColumns = []sortColumn[daySummary]{
+	{"day", "Day", func(a, b daySummary) bool { return a.Day < b.Day }},
+	{"visits", "Visits", func(a, b daySummary) bool { return a.Visits < b.Visits }},
+	{"when", "When", func(a, b daySummary) bool { return a.FirstSeen.Before(b.FirstSeen) }},
+	{"downloaded", "Downloaded", func(a, b daySummary) bool { return a.BytesIn < b.BytesIn }},
+	{"uploaded", "Uploaded", func(a, b daySummary) bool { return a.BytesOut < b.BytesOut }},
+	{"protocol", "Protocol", func(a, b daySummary) bool { return a.Protocols < b.Protocols }},
+}
+
+// applySort reads this request's sort query params (dsort/ddir for the
+// top-domains table, tsort/tdir for the timeline), sorts both of
+// report's row slices in place, and fills in DomainHeaders/DayHeaders
+// so the template can render each column as a link that applies it (or
+// reverses it, if it's already the active column) without needing any
+// sorting logic of its own.
+func applySort(q url.Values, report *deviceReport) {
+	dsort, ddir := sortParam(q, "dsort", "data", "ddir")
+	sortRows(report.TopDomains, domainColumns, dsort, ddir,
+		// "data" (the default) isn't its own column -- it's the
+		// combined total this table was already sorted by before
+		// per-column sorting existed, kept as the default so a plain
+		// page load's order doesn't change.
+		func(a, b domainSummary) bool { return a.BytesIn+a.BytesOut < b.BytesIn+b.BytesOut })
+	report.DomainHeaders = buildHeaders(domainColumns, "dsort", "ddir", dsort, ddir, q, "tsort", "tdir")
+
+	tsort, tdir := sortParam(q, "tsort", "day", "tdir")
+	if tdir == "" {
+		tdir = "desc" // the timeline's own prior default: most recent day first
+	}
+	sortRows(report.Timeline, dayColumns, tsort, tdir, nil)
+	report.DayHeaders = buildHeaders(dayColumns, "tsort", "tdir", tsort, tdir, q, "dsort", "ddir")
+}
+
+// sortParam reads a column-name query param, defaulting it (and its
+// companion direction param, left unset so each column picks its own
+// sensible default direction below) when absent.
+func sortParam(q url.Values, sortKey, defaultSort, dirKey string) (sort, dir string) {
+	sort = q.Get(sortKey)
+	if sort == "" {
+		sort = defaultSort
+	}
+	dir = q.Get(dirKey)
+	return sort, dir
+}
+
+func sortRows[T any](rows []T, columns []sortColumn[T], key, dir string, fallback func(a, b T) bool) {
+	var less func(a, b T) bool
+	for _, c := range columns {
+		if c.key == key {
+			less = c.less
+			break
+		}
+	}
+	if less == nil {
+		if fallback == nil {
+			return
+		}
+		less = fallback
+	}
+	if dir == "" {
+		// Every column here reads most-naturally-first in descending
+		// order on a first click (most visits, most bytes, latest
+		// date/time) except the two purely alphabetic ones.
+		if key == "domain" || key == "day" || key == "protocol" {
+			dir = "asc"
+		} else {
+			dir = "desc"
+		}
+	}
+	if dir == "desc" {
+		sort.Slice(rows, func(i, j int) bool { return less(rows[j], rows[i]) })
+	} else {
+		sort.Slice(rows, func(i, j int) bool { return less(rows[i], rows[j]) })
+	}
+}
+
+func buildHeaders[T any](
+	columns []sortColumn[T], sortKey, dirKey, activeSort, activeDir string,
+	q url.Values, otherSortKey, otherDirKey string,
+) []sortHeader {
+	headers := make([]sortHeader, 0, len(columns))
+	for _, c := range columns {
+		dir := "desc"
+		indicator := ""
+		if c.key == activeSort {
+			indicator = "▼"
+			if activeDir == "asc" {
+				indicator = "▲"
+				dir = "desc" // clicking again reverses it
+			} else {
+				dir = "asc"
+			}
+		} else if c.key == "domain" || c.key == "day" || c.key == "protocol" {
+			dir = "asc"
+		}
+
+		v := url.Values{}
+		v.Set(sortKey, c.key)
+		v.Set(dirKey, dir)
+		if other := q.Get(otherSortKey); other != "" {
+			v.Set(otherSortKey, other)
+		}
+		if other := q.Get(otherDirKey); other != "" {
+			v.Set(otherDirKey, other)
+		}
+		headers = append(headers, sortHeader{Label: c.label, Href: "?" + v.Encode(), Indicator: indicator})
+	}
+	return headers
 }
 
 var funcs = template.FuncMap{
@@ -262,19 +427,19 @@ var deviceTemplate = template.Must(template.New("device").Funcs(funcs).Parse(`
 
 <h2>Top domains by data transferred</h2>
 <table border="1" cellpadding="4">
-<tr><th>Domain</th><th>Visits</th><th>When</th><th>Downloaded</th><th>Uploaded</th></tr>
+<tr>{{range .DomainHeaders}}<th><a href="{{.Href}}">{{.Label}}</a>{{if .Indicator}} {{.Indicator}}{{end}}</th>{{end}}</tr>
 {{range .TopDomains}}
-<tr><td>{{.Domain}}</td><td>{{.Visits}}</td><td>{{span .FirstSeen .LastSeen "2006-01-02 15:04"}}</td><td>{{bytes .BytesIn}}</td><td>{{bytes .BytesOut}}</td></tr>
+<tr><td>{{.Domain}}</td><td>{{.Visits}}</td><td>{{span .FirstSeen .LastSeen "2006-01-02 15:04"}}</td><td>{{bytes .BytesIn}}</td><td>{{bytes .BytesOut}}</td><td>{{.Protocols}}</td></tr>
 {{else}}
-<tr><td colspan="5">No activity in this window.</td></tr>
+<tr><td colspan="6">No activity in this window.</td></tr>
 {{end}}
 </table>
 
 <h2>Timeline</h2>
 <table border="1" cellpadding="4">
-<tr><th>Day</th><th>Visits</th><th>When</th><th>Downloaded</th><th>Uploaded</th></tr>
+<tr>{{range .DayHeaders}}<th><a href="{{.Href}}">{{.Label}}</a>{{if .Indicator}} {{.Indicator}}{{end}}</th>{{end}}</tr>
 {{range .Timeline}}
-<tr><td>{{.Day}}</td><td>{{.Visits}}</td><td>{{span .FirstSeen .LastSeen "15:04"}}</td><td>{{bytes .BytesIn}}</td><td>{{bytes .BytesOut}}</td></tr>
+<tr><td>{{.Day}}</td><td>{{.Visits}}</td><td>{{span .FirstSeen .LastSeen "15:04"}}</td><td>{{bytes .BytesIn}}</td><td>{{bytes .BytesOut}}</td><td>{{.Protocols}}</td></tr>
 {{end}}
 </table>
 
