@@ -5,6 +5,7 @@ import Foundation
 import Network
 import NetworkExtension
 import SentryCore
+import os.log
 
 /// Observes every new network flow's remote endpoint and protocol, tallies
 /// bytes passing in each direction, and emits a `FlowRecord` to the shared
@@ -51,6 +52,15 @@ final class FilterDataProvider: NEFilterDataProvider {
         guard let socketFlow = flow as? NEFilterSocketFlow,
               let remote = socketFlow.remoteFlowEndpoint,
               case let .hostPort(host, port) = remote else {
+            // TEMPORARY diagnostic (2026-12-22): find out what's actually
+            // arriving here for Safari traffic, which has produced zero
+            // flow records on real hardware despite dozens of real DNS
+            // lookups in the same window -- remove once that's confirmed.
+            os_log(
+                "handleNewFlow: not a socketFlow with a hostPort endpoint -- actual type: %{public}@",
+                log: OSLog(subsystem: "net.karst.sentry", category: "FilterDataProvider"), type: .default,
+                String(describing: type(of: flow))
+            )
             return .allow()
         }
 
@@ -64,6 +74,13 @@ final class FilterDataProvider: NEFilterDataProvider {
         lock.lock()
         tallies[ObjectIdentifier(flow)] = FlowTally(remoteIP: "\(host)", port: Int(port.rawValue), proto: proto)
         lock.unlock()
+
+        // TEMPORARY diagnostic (2026-12-22): see this file's other one.
+        os_log(
+            "handleNewFlow: tracking socketFlow %{public}@:%{public}@ %{public}@",
+            log: OSLog(subsystem: "net.karst.sentry", category: "FilterDataProvider"), type: .default,
+            "\(host)", "\(port.rawValue)", proto
+        )
 
         // needRules doesn't exist on macOS at all, in either form (CI:
         // "'needRules()' is unavailable in macOS", after the
