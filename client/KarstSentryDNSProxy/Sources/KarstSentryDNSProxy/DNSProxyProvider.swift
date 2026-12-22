@@ -35,6 +35,20 @@ private struct UncheckedSendableBox<Value>: @unchecked Sendable {
 final class DNSProxyProvider: NEDNSProxyProvider {
     private var dnsQueue: DurableQueue<DNSRecord>?
 
+    /// Every flow's `dnsQueue.append` lands here instead of in a `Task`
+    /// of its own. Found on real hardware (2026-12-22): a `Task.detached`
+    /// per DNS record, each blocking a real thread on `DurableQueue`'s
+    /// `NSLock` plus file I/O, pegged the CPU at ~100% again under a
+    /// page's burst of near-simultaneous lookups -- Swift's cooperative
+    /// thread pool compensates for every thread it sees block on that
+    /// lock by spinning up another one, and a big enough burst of
+    /// concurrent detached Tasks turns that compensation itself into
+    /// the CPU cost. A single serial queue keeps exactly one thread
+    /// doing this work at a time, with the rest of a burst waiting in
+    /// GCD's queue (not as live, thread-pool-expanding Tasks), which is
+    /// all "off the critical relay path" ever needed to mean.
+    private let dnsLogQueue = DispatchQueue(label: "net.karst.sentry.dnsproxy.log")
+
     override func startProxy(options: [String: Any]?, completionHandler: @escaping (Error?) -> Void) {
         SharedStorage.ensurePrivilegedDirectory()
         dnsQueue = SharedStorage.dnsQueue()
@@ -96,7 +110,7 @@ final class DNSProxyProvider: NEDNSProxyProvider {
                 if let response = DNSMessage(packet: data), let qname = response.qname,
                    !response.answerAddresses.isEmpty {
                     let record = DNSRecord(ts: Date(), qname: qname, resolvedIPs: response.answerAddresses)
-                    Task.detached(priority: .utility) { [dnsQueue = self?.dnsQueue] in
+                    self?.dnsLogQueue.async { [dnsQueue = self?.dnsQueue] in
                         try? dnsQueue?.append(record)
                     }
                 }
