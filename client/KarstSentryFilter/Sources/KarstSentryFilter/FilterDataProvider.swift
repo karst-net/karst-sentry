@@ -5,6 +5,7 @@ import Foundation
 import Network
 import NetworkExtension
 import SentryCore
+import os.log
 
 /// Observes every new network flow's remote endpoint and protocol, tallies
 /// bytes passing in each direction, and emits a `FlowRecord` to the shared
@@ -24,9 +25,23 @@ import SentryCore
 /// all ("'NEFilterRemediationVerdict' is unavailable in macOS"), which is
 /// an iOS-only remediation-UI concept with no macOS equivalent.
 final class FilterDataProvider: NEFilterDataProvider {
+    private static let log = OSLog(subsystem: "net.karst.sentry", category: "FilterDataProvider")
+
     private var flowQueue: DurableQueue<FlowRecord>?
     private var tallies: [ObjectIdentifier: FlowTally] = [:]
     private let lock = NSLock()
+
+    /// A running count of flows `handleNewFlow` has actually matched as
+    /// an `NEFilterSocketFlow`, logged at `.default` (persisted, unlike
+    /// `.debug`) every 25th flow -- see karst-net/karst-sentry#18:
+    /// flow delivery has twice gone silent on real hardware while this
+    /// process stayed alive and the DNS proxy kept working, with no way
+    /// after the fact to tell "it was never delivered anything since
+    /// activation" from "it stopped partway through." This heartbeat, if
+    /// it recurs, lets `log show` (retroactive, unlike `.debug`) show
+    /// the last count and its timestamp -- the moment delivery actually
+    /// stopped, not just that it eventually had.
+    private var flowCount = 0
 
     private struct FlowTally {
         let startedAt = Date()
@@ -63,7 +78,13 @@ final class FilterDataProvider: NEFilterDataProvider {
 
         lock.lock()
         tallies[ObjectIdentifier(flow)] = FlowTally(remoteIP: "\(host)", port: Int(port.rawValue), proto: proto)
+        flowCount += 1
+        let count = flowCount
         lock.unlock()
+
+        if count % 25 == 0 {
+            os_log("heartbeat: %{public}d flows seen so far", log: Self.log, type: .default, count)
+        }
 
         // needRules doesn't exist on macOS at all, in either form (CI:
         // "'needRules()' is unavailable in macOS", after the
