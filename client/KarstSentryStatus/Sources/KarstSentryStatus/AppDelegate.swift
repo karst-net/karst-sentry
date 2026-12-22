@@ -98,8 +98,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         menu.addItem(recentActivityItem)
         menu.addItem(.separator())
         menu.addItem(disabledItem("Source: github.com/karst-net/karst-sentry"))
-        menu.addItem(.separator())
-        menu.addItem(withTitle: "Quit", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
+        // Deliberately no "Quit" item. Quitting this app would be
+        // harmless -- see this file's own header comment -- but a
+        // one-click "Quit" sitting right under text explaining that
+        // monitoring is active reads as an invitation to try, on a Mac
+        // whose whole point is a visible, not-hideable status icon. She
+        // can still force-quit via Activity Monitor like any process in
+        // her own session; nothing here stops that, and nothing needs
+        // to, since it wouldn't touch the System Extensions either way.
         return menu
     }
 
