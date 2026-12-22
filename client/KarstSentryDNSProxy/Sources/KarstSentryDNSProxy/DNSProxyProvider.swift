@@ -91,7 +91,19 @@ final class DNSProxyProvider: NEDNSProxyProvider {
 
         func pumpFlowToUpstream() {
             flow.readDatagrams { datagrams, error in
-                guard let datagrams, error == nil else { return }
+                // An empty (but non-nil, no-error) batch is how this API
+                // signals the flow is done -- the system resolver's
+                // ephemeral per-query UDP "session" has nothing more to
+                // send, ever, which for a one-shot DNS query is almost
+                // immediately after its single exchange. Found on real
+                // hardware (2026-12-22): treating that the same as
+                // "there's more, call me again" (the previous guard here
+                // checked only `error == nil`, not emptiness) span every
+                // such flow at ~100% CPU forever once its one real
+                // exchange finished -- confirmed via `sample`, which
+                // showed nearly all CPU time inside this closure's own
+                // immediate re-arming of itself.
+                guard let datagrams, !datagrams.isEmpty, error == nil else { return }
                 for (datagram, endpoint) in datagrams {
                     if let query = DNSMessage(packet: datagram) {
                         // Observed for completeness; only the matching
