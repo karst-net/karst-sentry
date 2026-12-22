@@ -12,39 +12,37 @@ import (
 )
 
 func TestResolveTimeRangeDefaultsTo7d(t *testing.T) {
-	since, until, key := resolveTimeRange(url.Values{})
-	if key != "7d" {
-		t.Errorf("expected default key \"7d\", got %q", key)
-	}
+	since, until, sinceStr, untilStr := resolveTimeRange(url.Values{})
 	if got := until.Sub(since); got < 6*24*time.Hour || got > 8*24*time.Hour {
 		t.Errorf("expected roughly a 7-day window, got %v", got)
 	}
-}
-
-func TestResolveTimeRangeTodayStartsAtMidnightUTC(t *testing.T) {
-	since, until, key := resolveTimeRange(url.Values{"range": {"today"}})
-	if key != "today" {
-		t.Errorf("expected key \"today\", got %q", key)
-	}
-	if since.Hour() != 0 || since.Minute() != 0 || since.Second() != 0 {
-		t.Errorf("expected since at midnight UTC, got %v", since)
-	}
-	if !until.After(time.Now().UTC()) {
-		t.Errorf("expected until to be at or after now, got %v", until)
+	if sinceStr != since.Format(dateTimeLocalLayout) || untilStr != until.Format(dateTimeLocalLayout) {
+		t.Errorf("expected formatted bounds to match the resolved times, got %q/%q", sinceStr, untilStr)
 	}
 }
 
-func TestResolveTimeRangeYesterdayIsTheDayBeforeToday(t *testing.T) {
-	since, until, key := resolveTimeRange(url.Values{"range": {"yesterday"}})
-	if key != "yesterday" {
-		t.Errorf("expected key \"yesterday\", got %q", key)
+func TestResolveTimeRangeUsesExplicitStartAndEnd(t *testing.T) {
+	since, until, sinceStr, untilStr := resolveTimeRange(url.Values{
+		"start": {"2026-12-01T00:00"},
+		"end":   {"2026-12-02T12:30"},
+	})
+	wantSince := time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)
+	wantUntil := time.Date(2026, 12, 2, 12, 30, 0, 0, time.UTC)
+	if !since.Equal(wantSince) {
+		t.Errorf("expected since %v, got %v", wantSince, since)
 	}
-	todayStart, _, _ := resolveTimeRange(url.Values{"range": {"today"}})
-	if !until.Equal(todayStart) {
-		t.Errorf("expected yesterday's window to end exactly at today's start %v, got %v", todayStart, until)
+	if !until.Equal(wantUntil) {
+		t.Errorf("expected until %v, got %v", wantUntil, until)
 	}
-	if todayStart.Sub(since) != 24*time.Hour {
-		t.Errorf("expected exactly a 24h window, got %v", todayStart.Sub(since))
+	if sinceStr != "2026-12-01T00:00" || untilStr != "2026-12-02T12:30" {
+		t.Errorf("expected formatted bounds to echo the input, got %q/%q", sinceStr, untilStr)
+	}
+}
+
+func TestResolveTimeRangeIgnoresUnparsableBounds(t *testing.T) {
+	since, until, _, _ := resolveTimeRange(url.Values{"start": {"not-a-date"}, "end": {"also-not-a-date"}})
+	if got := until.Sub(since); got < 6*24*time.Hour || got > 8*24*time.Hour {
+		t.Errorf("expected a fallback to the default ~7-day window, got %v", got)
 	}
 }
 
