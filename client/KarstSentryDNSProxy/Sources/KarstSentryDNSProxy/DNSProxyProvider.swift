@@ -102,6 +102,15 @@ final class DNSProxyProvider: NEDNSProxyProvider {
         /// the client's own ID -- see the type's own doc comment.
         var pendingByOurID: [UInt16: PendingQuery] = [:]
         var nextID: UInt16 = 0
+        /// Updated every time this connection actually relays a
+        /// response. Starts at creation, not some zero/far-past value,
+        /// so a connection that has never answered anything yet reads
+        /// as "quiet since creation", not as already-overdue.
+        ///
+        /// Exists for `state(for:)`'s watchdog check -- see its own doc
+        /// comment for why a connection going silently dead needs this
+        /// instead of relying on `NWConnection`'s own state reporting.
+        var lastResponseAt = Date()
 
         init(connection: Network.NWConnection) {
             self.connection = connection
@@ -121,6 +130,30 @@ final class DNSProxyProvider: NEDNSProxyProvider {
     /// bookkeeping alongside them -- outlive any single flow instead of
     /// being torn down with it.
     private static let pendingQueryTimeout: TimeInterval = 10
+
+    /// How long a shared connection can go without relaying any
+    /// response, while queries are still outstanding on it, before
+    /// `state(for:)` gives up on it and starts a fresh one.
+    ///
+    /// Found on real hardware (2026-12-22, recurring roughly hourly on
+    /// `andersons-macbook-pro`): the whole proxy would silently stop
+    /// answering *any* new query system-wide -- `systemextensionsctl`
+    /// still showed it `[activated enabled]`, 0% CPU (a hang, not a
+    /// crash or a busy loop), and only killing the process (which the
+    /// OS then respawned fresh) recovered it. `pmset -g log` showed zero
+    /// sleep/wakes across the affected uptime, ruling out a path change
+    /// from sleep. The likely cause: `pumpUpstreamResponses` only ever
+    /// re-arms itself from inside `receiveMessage`'s own completion, so
+    /// the receive loop depends entirely on that completion firing
+    /// again -- but UDP has no connection to actually fail: if the
+    /// upstream resolver (or the path to it) goes quietly unreachable,
+    /// `NWConnection` can stay `.ready` indefinitely with nothing to
+    /// report, since there is no handshake or ACK for it to notice is
+    /// missing. `receiveMessage`'s completion then simply never fires
+    /// again, and nothing here was watching for that -- a leaked,
+    /// permanently-pending receive, not a retry loop, which is exactly
+    /// why it costs 0% CPU while broken.
+    private static let deadConnectionTimeout: TimeInterval = 20
 
     override func startProxy(options: [String: Any]?, completionHandler: @escaping (Error?) -> Void) {
         SharedStorage.ensurePrivilegedDirectory()
@@ -159,11 +192,26 @@ final class DNSProxyProvider: NEDNSProxyProvider {
     /// receive loop exactly once, the first time any flow needs it --
     /// not once per flow, the way it was when each flow had its own
     /// connection.
+    ///
+    /// Also the watchdog check point: an existing connection that has
+    /// gone quiet for `deadConnectionTimeout` despite still having
+    /// queries outstanding on it is replaced here rather than reused --
+    /// see `deadConnectionTimeout`'s own doc comment for why this can't
+    /// instead just wait for `NWConnection` to report the failure
+    /// itself. Checked lazily, on the next query that needs this
+    /// endpoint, rather than on a timer -- same lazy-cleanup style as
+    /// the `pendingByOurID` pruning below, and it only matters exactly
+    /// when a new query is about to be routed through it.
     private func state(for endpoint: Network.NWEndpoint) -> EndpointState {
         stateLock.lock()
         defer { stateLock.unlock() }
         if let existing = statesByEndpoint[endpoint] {
-            return existing
+            let quietFor = Date().timeIntervalSince(existing.lastResponseAt)
+            if quietFor < Self.deadConnectionTimeout || existing.pendingByOurID.isEmpty {
+                return existing
+            }
+            existing.connection.cancel()
+            statesByEndpoint[endpoint] = nil
         }
         let upstream = Network.NWConnection(to: endpoint, using: .udp)
         upstream.start(queue: .global(qos: .utility))
@@ -194,6 +242,7 @@ final class DNSProxyProvider: NEDNSProxyProvider {
             if let ourID = Self.transactionID(of: data) {
                 self.stateLock.lock()
                 let pending = state.pendingByOurID.removeValue(forKey: ourID)
+                state.lastResponseAt = Date()
                 self.stateLock.unlock()
 
                 // Relay first, log after -- found on real hardware
