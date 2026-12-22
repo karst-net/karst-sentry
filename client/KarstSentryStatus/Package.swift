@@ -13,13 +13,9 @@ import PackageDescription
 let package = Package(
     name: "KarstSentryStatus",
     platforms: [.macOS(.v13)],
-    dependencies: [
-        .package(path: "../SentryCore")
-    ],
     targets: [
         .executableTarget(
             name: "KarstSentryStatus",
-            dependencies: [.product(name: "SentryCore", package: "SentryCore")],
             path: "Sources/KarstSentryStatus"
         )
     ]
