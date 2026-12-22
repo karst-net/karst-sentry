@@ -234,3 +234,14 @@ func (s *Store) QueryEvents(deviceID string, since, until time.Time) ([]VisitEve
 	}
 	return events, rows.Err()
 }
+
+// DeleteEvents removes every visit event recorded for a device,
+// irreversibly. Used to clear accumulated noise (e.g. from before a
+// correlation bug fix) without deleting the device enrollment itself.
+func (s *Store) DeleteEvents(deviceID string) error {
+	_, err := s.db.Exec(`DELETE FROM visit_events WHERE device_id = ?`, deviceID)
+	if err != nil {
+		return fmt.Errorf("delete events: %w", err)
+	}
+	return nil
+}

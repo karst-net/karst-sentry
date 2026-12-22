@@ -11,6 +11,43 @@ import (
 	"github.com/karst-net/karst-sentry/collector/internal/store"
 )
 
+func TestResolveTimeRangeDefaultsTo7d(t *testing.T) {
+	since, until, key := resolveTimeRange(url.Values{})
+	if key != "7d" {
+		t.Errorf("expected default key \"7d\", got %q", key)
+	}
+	if got := until.Sub(since); got < 6*24*time.Hour || got > 8*24*time.Hour {
+		t.Errorf("expected roughly a 7-day window, got %v", got)
+	}
+}
+
+func TestResolveTimeRangeTodayStartsAtMidnightUTC(t *testing.T) {
+	since, until, key := resolveTimeRange(url.Values{"range": {"today"}})
+	if key != "today" {
+		t.Errorf("expected key \"today\", got %q", key)
+	}
+	if since.Hour() != 0 || since.Minute() != 0 || since.Second() != 0 {
+		t.Errorf("expected since at midnight UTC, got %v", since)
+	}
+	if !until.After(time.Now().UTC()) {
+		t.Errorf("expected until to be at or after now, got %v", until)
+	}
+}
+
+func TestResolveTimeRangeYesterdayIsTheDayBeforeToday(t *testing.T) {
+	since, until, key := resolveTimeRange(url.Values{"range": {"yesterday"}})
+	if key != "yesterday" {
+		t.Errorf("expected key \"yesterday\", got %q", key)
+	}
+	todayStart, _, _ := resolveTimeRange(url.Values{"range": {"today"}})
+	if !until.Equal(todayStart) {
+		t.Errorf("expected yesterday's window to end exactly at today's start %v, got %v", todayStart, until)
+	}
+	if todayStart.Sub(since) != 24*time.Hour {
+		t.Errorf("expected exactly a 24h window, got %v", todayStart.Sub(since))
+	}
+}
+
 func TestBuildReportFallsBackToRemoteIPWhenUnresolved(t *testing.T) {
 	now := time.Now().UTC()
 	events := []store.VisitEvent{

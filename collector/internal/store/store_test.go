@@ -107,6 +107,47 @@ func TestInsertAndQueryEvents(t *testing.T) {
 	}
 }
 
+func TestDeleteEventsRemovesOnlyThatDevice(t *testing.T) {
+	s := openTestStore(t)
+
+	id1, _, err := s.CreateDevice("device one")
+	if err != nil {
+		t.Fatalf("CreateDevice: %v", err)
+	}
+	id2, _, err := s.CreateDevice("device two")
+	if err != nil {
+		t.Fatalf("CreateDevice: %v", err)
+	}
+
+	now := time.Now().UTC().Truncate(time.Second)
+	if err := s.InsertEvents([]VisitEvent{
+		{DeviceID: id1, TS: now, RemoteIP: "1.1.1.1", Port: 443, Proto: "TCP"},
+		{DeviceID: id2, TS: now, RemoteIP: "2.2.2.2", Port: 443, Proto: "TCP"},
+	}); err != nil {
+		t.Fatalf("InsertEvents: %v", err)
+	}
+
+	if err := s.DeleteEvents(id1); err != nil {
+		t.Fatalf("DeleteEvents: %v", err)
+	}
+
+	got1, err := s.QueryEvents(id1, now.Add(-time.Hour), now.Add(time.Hour))
+	if err != nil {
+		t.Fatalf("QueryEvents id1: %v", err)
+	}
+	if len(got1) != 0 {
+		t.Errorf("expected device one's events deleted, got %d", len(got1))
+	}
+
+	got2, err := s.QueryEvents(id2, now.Add(-time.Hour), now.Add(time.Hour))
+	if err != nil {
+		t.Fatalf("QueryEvents id2: %v", err)
+	}
+	if len(got2) != 1 {
+		t.Errorf("expected device two's events untouched, got %d", len(got2))
+	}
+}
+
 func TestGetDeviceAndListDevices(t *testing.T) {
 	s := openTestStore(t)
 
