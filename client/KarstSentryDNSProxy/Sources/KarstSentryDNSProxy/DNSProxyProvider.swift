@@ -89,8 +89,24 @@ final class DNSProxyProvider: NEDNSProxyProvider {
         var connection: Network.NWConnection?
 
         func pumpUpstreamToFlow(_ connection: Network.NWConnection, endpoint: Network.NWEndpoint) {
-            connection.receiveMessage { [weak self] data, _, _, error in
-                guard let data, error == nil else { return }
+            connection.receiveMessage { [weak self] data, _, isComplete, error in
+                // `isComplete` is how this API signals the connection is
+                // done -- same role as `readDatagrams`'s empty array in
+                // `pumpFlowToUpstream` below, and the same mistake fixed
+                // there recurred here: found on real hardware
+                // (2026-12-22), after fixing the dnsQueue.append latency
+                // below, the CPU spin came right back under the same
+                // kind of DNS burst. `sample` showed ~17 threads all
+                // parked in __workq_kernreturn with no Swift frame above
+                // it -- not our code spinning visibly, but libdispatch
+                // itself churning, consistent with this closure re-
+                // arming forever once each one-shot query's single real
+                // exchange finished, same as the original bug but one
+                // level further down, inside Network.framework's own
+                // per-message completion rather than our own named
+                // closure, so `sample` couldn't point at a frame of ours
+                // for it the way it could for the first bug.
+                guard let data, !data.isEmpty, error == nil else { return }
                 // Relay first, log after -- found on real hardware
                 // (2026-12-22): a page with many near-simultaneous
                 // lookups (Wikipedia, dozens of embedded resources) took
@@ -114,7 +130,9 @@ final class DNSProxyProvider: NEDNSProxyProvider {
                         try? dnsQueue?.append(record)
                     }
                 }
-                pumpUpstreamToFlow(connection, endpoint: endpoint)
+                if !isComplete {
+                    pumpUpstreamToFlow(connection, endpoint: endpoint)
+                }
             }
         }
 
