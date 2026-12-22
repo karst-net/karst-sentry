@@ -52,7 +52,7 @@ final class DNSProxyProvider: NEDNSProxyProvider {
     /// Guards every property below: `handleNewFlow` can be invoked
     /// concurrently for different flows, and both the per-flow send
     /// path and a shared connection's own receive loop touch the same
-    /// dictionaries.
+    /// dictionary.
     private let stateLock = NSLock()
     /// One long-lived connection per resolver endpoint, shared by every
     /// flow that targets it, instead of one new connection per flow.
@@ -71,31 +71,55 @@ final class DNSProxyProvider: NEDNSProxyProvider {
     /// One connection per endpoint removes the multiplier regardless of
     /// how many flows arrive together, the same way a one-shot DNS query
     /// never actually needed its own dedicated connection in the first
-    /// place -- UDP has no notion of one, and the resolver already
-    /// multiplexes every query it receives by the query's own
-    /// transaction ID, which is exactly what routes each response here
-    /// back to the flow that asked, now that many flows share one
-    /// connection's single inbound stream instead of each having their
-    /// own.
-    private var connectionsByEndpoint: [Network.NWEndpoint: Network.NWConnection] = [:]
-    /// A query's own DNS header ID (RFC 1035 §4.1.1) -- the same one its
-    /// answer carries back, and the only thing available to route a
-    /// shared connection's incoming message to the flow that sent the
-    /// matching query.
-    private var pendingByTransactionID: [UInt16: PendingQuery] = [:]
+    /// place -- UDP has no notion of one.
+    private var statesByEndpoint: [Network.NWEndpoint: EndpointState] = [:]
+
+    /// Everything a shared connection needs to multiplex many flows'
+    /// queries onto itself: the connection, and the bookkeeping to route
+    /// each response back to the flow whose query it answers.
+    ///
+    /// Found on real hardware (2026-12-22), first deploy of connection
+    /// sharing: matching purely on each query's own client-chosen
+    /// transaction ID broke real browsing ("not connected to the
+    /// internet" on newly loaded pages) the first time two flows'
+    /// queries collided on the same ID -- nothing stops two different
+    /// flows (even to two different resolvers, since the first version
+    /// of this pooling kept one pending table shared across every
+    /// endpoint) from picking the same 16-bit ID, and when they do, the
+    /// second registration silently overwrites the first's, so the
+    /// first flow's real answer, whenever it arrives, is delivered to
+    /// the wrong flow -- and the first flow itself never gets an answer
+    /// at all. A real DNS forwarder handles this by never trusting the
+    /// client's own ID for matching: it allocates its own ID per
+    /// outbound query, guaranteed collision-free because it alone
+    /// controls allocation, rewrites the query to carry that ID instead,
+    /// and rewrites the response's ID back to the client's original
+    /// before relaying -- transparent to the flow, which only ever sees
+    /// the ID it itself chose.
+    private final class EndpointState {
+        let connection: Network.NWConnection
+        /// Keyed by the ID *we* assigned the outbound query, never by
+        /// the client's own ID -- see the type's own doc comment.
+        var pendingByOurID: [UInt16: PendingQuery] = [:]
+        var nextID: UInt16 = 0
+
+        init(connection: Network.NWConnection) {
+            self.connection = connection
+        }
+    }
 
     private struct PendingQuery {
         let flow: NEAppProxyUDPFlow
-        let endpoint: Network.NWEndpoint
+        let originalID: UInt16
         let ts: Date
     }
 
     /// Dropped rather than kept forever: a query whose answer never
     /// comes back (lost, or the upstream resolver never responds) would
-    /// otherwise sit in `pendingByTransactionID` for the rest of this
-    /// long-lived process's life, now that connections -- and so the
-    /// pending-query bookkeeping alongside them -- outlive any single
-    /// flow instead of being torn down with it.
+    /// otherwise sit in `pendingByOurID` for the rest of this long-lived
+    /// process's life, now that connections -- and so the pending-query
+    /// bookkeeping alongside them -- outlive any single flow instead of
+    /// being torn down with it.
     private static let pendingQueryTimeout: TimeInterval = 10
 
     override func startProxy(options: [String: Any]?, completionHandler: @escaping (Error?) -> Void) {
@@ -130,41 +154,46 @@ final class DNSProxyProvider: NEDNSProxyProvider {
         return UInt16(bytes[0]) << 8 | UInt16(bytes[1])
     }
 
-    /// Looks up or creates the shared connection for `endpoint`, starting
-    /// its own long-lived receive loop exactly once, the first time any
-    /// flow needs it -- not once per flow, the way it was when each flow
-    /// had its own connection.
-    private func connection(for endpoint: Network.NWEndpoint) -> Network.NWConnection {
+    /// Looks up or creates the shared state (connection + pending-query
+    /// table) for `endpoint`, starting the connection's own long-lived
+    /// receive loop exactly once, the first time any flow needs it --
+    /// not once per flow, the way it was when each flow had its own
+    /// connection.
+    private func state(for endpoint: Network.NWEndpoint) -> EndpointState {
         stateLock.lock()
         defer { stateLock.unlock() }
-        if let existing = connectionsByEndpoint[endpoint] {
+        if let existing = statesByEndpoint[endpoint] {
             return existing
         }
         let upstream = Network.NWConnection(to: endpoint, using: .udp)
         upstream.start(queue: .global(qos: .utility))
-        connectionsByEndpoint[endpoint] = upstream
-        pumpUpstreamResponses(upstream, endpoint: endpoint)
-        return upstream
+        let newState = EndpointState(connection: upstream)
+        statesByEndpoint[endpoint] = newState
+        pumpUpstreamResponses(newState, endpoint: endpoint)
+        return newState
     }
 
     /// Reads every response off one shared connection for as long as it
     /// stays open, routing each one back to whichever flow's pending
-    /// query its transaction ID matches.
-    private func pumpUpstreamResponses(_ connection: Network.NWConnection, endpoint: Network.NWEndpoint) {
-        connection.receiveMessage { [weak self] data, _, isComplete, error in
+    /// query *our* ID rewrite matches, and rewriting the ID back to
+    /// that flow's own original choice before relaying -- see
+    /// `EndpointState`'s doc comment for why matching never trusts the
+    /// ID the response itself carries as belonging to any flow directly.
+    private func pumpUpstreamResponses(_ state: EndpointState, endpoint: Network.NWEndpoint) {
+        state.connection.receiveMessage { [weak self] data, _, isComplete, error in
             guard let self else { return }
             // `isComplete`/`error` is how this API signals the
             // connection is done -- same role as `readDatagrams`'s
             // empty array in `pumpFlowToUpstream` below, and the same
             // mistake (ignoring it and recursing anyway) pegged the CPU
             // here too before it was fixed.
-            guard let data, !data.isEmpty, error == nil else {
-                self.forgetConnection(connection, for: endpoint)
+            guard var data, !data.isEmpty, error == nil else {
+                self.forgetState(state, for: endpoint)
                 return
             }
-            if let transactionID = Self.transactionID(of: data) {
+            if let ourID = Self.transactionID(of: data) {
                 self.stateLock.lock()
-                let pending = self.pendingByTransactionID.removeValue(forKey: transactionID)
+                let pending = state.pendingByOurID.removeValue(forKey: ourID)
                 self.stateLock.unlock()
 
                 // Relay first, log after -- found on real hardware
@@ -176,9 +205,11 @@ final class DNSProxyProvider: NEDNSProxyProvider {
                 // reply, so every one of those lookups' real answers
                 // sat blocked behind that write.
                 if let pending {
+                    data[data.startIndex] = UInt8(pending.originalID >> 8)
+                    data[data.startIndex + 1] = UInt8(pending.originalID & 0xFF)
                     let flowBox = UncheckedSendableBox(value: pending.flow)
-                    let endpoint = pending.endpoint
-                    Task { try? await flowBox.value.writeDatagrams([(data, endpoint)]) }
+                    let rewritten = data
+                    Task { try? await flowBox.value.writeDatagrams([(rewritten, endpoint)]) }
                 }
                 if let response = DNSMessage(packet: data), let qname = response.qname,
                    !response.answerAddresses.isEmpty {
@@ -189,25 +220,27 @@ final class DNSProxyProvider: NEDNSProxyProvider {
                 }
             }
             if isComplete {
-                self.forgetConnection(connection, for: endpoint)
+                self.forgetState(state, for: endpoint)
             } else {
-                self.pumpUpstreamResponses(connection, endpoint: endpoint)
+                self.pumpUpstreamResponses(state, endpoint: endpoint)
             }
         }
     }
 
-    private func forgetConnection(_ connection: Network.NWConnection, for endpoint: Network.NWEndpoint) {
+    private func forgetState(_ state: EndpointState, for endpoint: Network.NWEndpoint) {
         stateLock.lock()
-        if connectionsByEndpoint[endpoint] === connection {
-            connectionsByEndpoint[endpoint] = nil
+        if statesByEndpoint[endpoint] === state {
+            statesByEndpoint[endpoint] = nil
         }
         stateLock.unlock()
     }
 
-    /// Reads every outgoing datagram off `flow` and sends each on the
-    /// shared connection for its destination, registering it in
-    /// `pendingByTransactionID` first so the response, whenever and on
-    /// whichever connection it arrives, can find its way back here.
+    /// Reads every outgoing datagram off `flow`, rewrites its transaction
+    /// ID to one *we* allocate (guaranteed free within this endpoint's
+    /// own pending table, so two flows can never collide the way a
+    /// client-chosen ID could -- see `EndpointState`'s doc comment), and
+    /// sends the rewritten datagram on the shared connection for its
+    /// destination.
     ///
     /// Confirmed against the real macOS 15 SDK by
     /// .github/workflows/macos-sentrydnsproxy-swift-build.yml: unlike an
@@ -233,20 +266,30 @@ final class DNSProxyProvider: NEDNSProxyProvider {
                 // immediate re-arming of itself.
                 guard let self, let datagrams, !datagrams.isEmpty, error == nil else { return }
                 for (datagram, endpoint) in datagrams {
-                    if let transactionID = Self.transactionID(of: datagram) {
+                    let state = self.state(for: endpoint)
+                    var outgoing = datagram
+                    if let originalID = Self.transactionID(of: datagram) {
                         self.stateLock.lock()
                         let now = Date()
-                        self.pendingByTransactionID = self.pendingByTransactionID.filter {
+                        state.pendingByOurID = state.pendingByOurID.filter {
                             now.timeIntervalSince($0.value.ts) < Self.pendingQueryTimeout
                         }
-                        self.pendingByTransactionID[transactionID] = PendingQuery(flow: flow, endpoint: endpoint, ts: now)
+                        var ourID = state.nextID
+                        while state.pendingByOurID[ourID] != nil {
+                            ourID = ourID &+ 1
+                        }
+                        state.nextID = ourID &+ 1
+                        state.pendingByOurID[ourID] = PendingQuery(flow: flow, originalID: originalID, ts: now)
                         self.stateLock.unlock()
+
+                        outgoing[outgoing.startIndex] = UInt8(ourID >> 8)
+                        outgoing[outgoing.startIndex + 1] = UInt8(ourID & 0xFF)
                     }
                     // Sent regardless of whether a transaction ID could
                     // be read above -- this proxy relays every byte it's
                     // handed, same as it always has; only the ability to
                     // route back whatever answer comes depends on it.
-                    self.connection(for: endpoint).send(content: datagram, completion: .idempotent)
+                    state.connection.send(content: outgoing, completion: .idempotent)
                 }
                 pumpFlowToUpstream()
             }
