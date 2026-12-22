@@ -86,26 +86,39 @@ final class FilterDataProvider: NEFilterDataProvider {
             os_log("heartbeat: %{public}d flows seen so far", log: Self.log, type: .default, count)
         }
 
-        // needRules doesn't exist on macOS at all, in either form (CI:
-        // "'needRules()' is unavailable in macOS", after the
-        // withDataSize:peekBytes: form first tried failed the same way).
-        // That's an iOS-only opt-in for a mobile/battery-constrained
-        // provider that would otherwise not receive handleInboundData/
-        // handleOutboundData for flows it hasn't asked to inspect; macOS
-        // has no such opt-in because it has no such constraint -- a
-        // flow this returns .allow() for still gets those calls, which
-        // is exactly what this provider needs to tally bytes.
-        return .allow()
+        // Found on real hardware (2026-12-22): every flow registered
+        // here, confirmed by the heartbeat above still counting into the
+        // thousands, yet every record this provider ever emitted carried
+        // bytesIn/bytesOut of exactly 0 -- handleInboundData/
+        // handleOutboundData were never actually being called with real
+        // data. NEFilterDataProvider.h spells out why directly:
+        // handleInboundData/handleOutboundData fire "about data that the
+        // filter previously requested access to via the
+        // NEFilterFlowDataVerdict or the NEFilterNewFlowVerdict" -- a
+        // plain .allow() here requests no such access, so returning it
+        // is "let this flow through with no further inspection," not "let
+        // it through and keep calling me," regardless of needRules being
+        // unavailable on macOS (that's a separate, iOS-only concept; this
+        // provider never used it and still doesn't). The actual opt-in,
+        // confirmed against the real macOS 15 SDK by
+        // .github/workflows/macos-sentryfilter-swift-build.yml: NEFilterProvider.h's
+        // +filterDataVerdictWithFilterInbound:peekInboundBytes:filterOutbound:peekOutboundBytes:.
+        return .filterDataVerdict(withFilterInbound: true, peekInboundBytes: 0, filterOutbound: true, peekOutboundBytes: 0)
     }
 
     override func handleInboundData(from flow: NEFilterFlow, readBytesStartOffset offset: Int, readBytes: Data) -> NEFilterDataVerdict {
         tally(flow, inboundBytes: readBytes.count)
-        return .allow()
+        // .allow() here has the same "stop inspecting this flow" meaning
+        // as it does from handleNewFlow above -- passing the bytes just
+        // read and asking to peek 0 more is what keeps this provider
+        // getting called for the rest of the flow's data, all the way to
+        // its handleInboundDataComplete.
+        return NEFilterDataVerdict(passBytes: readBytes.count, peekBytes: 0)
     }
 
     override func handleOutboundData(from flow: NEFilterFlow, readBytesStartOffset offset: Int, readBytes: Data) -> NEFilterDataVerdict {
         tally(flow, outboundBytes: readBytes.count)
-        return .allow()
+        return NEFilterDataVerdict(passBytes: readBytes.count, peekBytes: 0)
     }
 
     override func handleInboundDataComplete(for flow: NEFilterFlow) -> NEFilterDataVerdict {
