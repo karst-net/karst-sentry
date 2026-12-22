@@ -77,14 +77,29 @@ final class DNSProxyProvider: NEDNSProxyProvider {
         func pumpUpstreamToFlow(_ connection: Network.NWConnection, endpoint: Network.NWEndpoint) {
             connection.receiveMessage { [weak self] data, _, _, error in
                 guard let data, error == nil else { return }
-                if let response = DNSMessage(packet: data), let qname = response.qname,
-                   !response.answerAddresses.isEmpty {
-                    try? self?.dnsQueue?.append(
-                        DNSRecord(ts: Date(), qname: qname, resolvedIPs: response.answerAddresses)
-                    )
-                }
+                // Relay first, log after -- found on real hardware
+                // (2026-12-22): a page with many near-simultaneous
+                // lookups (Wikipedia, dozens of embedded resources) took
+                // visibly many seconds to load, with a multi-second CPU
+                // spike alongside it. The previous order ran
+                // `dnsQueue.append` -- a synchronous, lock-serialized
+                // disk write (open/seek/write/close under `DurableQueue`'s
+                // single `NSLock`, shared by every flow) -- *before*
+                // relaying the reply, so every one of those lookups'
+                // real answers sat blocked behind that write, and a
+                // burst of them contending for the same lock compounds
+                // into exactly this: visible added latency plus a CPU
+                // spike from the syscall/lock-contention burst, not from
+                // anything that actually needs to be heavy here.
                 let flowBox = UncheckedSendableBox(value: flow)
                 Task { try? await flowBox.value.writeDatagrams([(data, endpoint)]) }
+                if let response = DNSMessage(packet: data), let qname = response.qname,
+                   !response.answerAddresses.isEmpty {
+                    let record = DNSRecord(ts: Date(), qname: qname, resolvedIPs: response.answerAddresses)
+                    Task.detached(priority: .utility) { [dnsQueue = self?.dnsQueue] in
+                        try? dnsQueue?.append(record)
+                    }
+                }
                 pumpUpstreamToFlow(connection, endpoint: endpoint)
             }
         }

@@ -116,3 +116,9 @@ public final class DurableQueue<Record: Codable> {
         try parseLines(data).map { try decoder.decode(Record.self, from: $0) }
     }
 }
+
+/// See `CorrelationRunner`'s identical conformance and comment -- same
+/// reasoning: every mutating operation here already takes `lock`, so
+/// concurrent use from multiple tasks/threads is safe regardless of what
+/// the type system can prove on its own.
+extension DurableQueue: @unchecked Sendable {}
