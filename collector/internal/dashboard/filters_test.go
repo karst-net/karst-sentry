@@ -107,6 +107,52 @@ func TestCountNoiseCountsRegardlessOfShowNoise(t *testing.T) {
 	}
 }
 
+func TestParseMinBytesAcceptsOnlyOfferedOptions(t *testing.T) {
+	cases := []struct {
+		raw  string
+		want int64
+	}{
+		{"", 0},
+		{"0", 0},
+		{"1024", 1024},
+		{"10240", 10240},
+		{"102400", 102400},
+		{"1048576", 1048576},
+		{"10485760", 10485760},
+		{"999999999", 0}, // not one of minBytesOptions' values
+		{"not-a-number", 0},
+	}
+	for _, c := range cases {
+		q := url.Values{}
+		if c.raw != "" {
+			q.Set("min_down", c.raw)
+		}
+		if got := parseMinBytes(q, "min_down"); got != c.want {
+			t.Errorf("parseMinBytes(%q) = %d, want %d", c.raw, got, c.want)
+		}
+	}
+}
+
+func TestFilterMinBytesKeepsRowsMeetingBothThresholds(t *testing.T) {
+	type row struct{ in, out int64 }
+	rows := []row{{in: 2000, out: 0}, {in: 0, out: 2000}, {in: 2000, out: 2000}, {in: 0, out: 0}}
+	in := func(r row) int64 { return r.in }
+	out := func(r row) int64 { return r.out }
+
+	if got := filterMinBytes(rows, 0, 0, in, out); len(got) != 4 {
+		t.Fatalf("expected a zero threshold on both to keep every row, got %d", len(got))
+	}
+	if got := filterMinBytes(rows, 1024, 0, in, out); len(got) != 2 {
+		t.Fatalf("expected only rows with in>=1024 kept, got %d: %+v", len(got), got)
+	}
+	if got := filterMinBytes(rows, 0, 1024, in, out); len(got) != 2 {
+		t.Fatalf("expected only rows with out>=1024 kept, got %d: %+v", len(got), got)
+	}
+	if got := filterMinBytes(rows, 1024, 1024, in, out); len(got) != 1 || got[0].in != 2000 || got[0].out != 2000 {
+		t.Fatalf("expected only the row meeting both thresholds kept, got %+v", got)
+	}
+}
+
 func TestClientOptionsDeduplicatesAndSortsIncludingUnknown(t *testing.T) {
 	events := []store.VisitEvent{
 		{ClientApp: strPtr("com.google.Chrome")},

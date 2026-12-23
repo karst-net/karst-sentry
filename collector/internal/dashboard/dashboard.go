@@ -86,6 +86,15 @@ func Handler(s *store.Store, adminUser, adminPass string) http.Handler {
 		report.ProtoOther = !filters.protoFiltered || filters.protocols["OTHER"]
 		report.Client = filters.Client
 		report.ClientOptions = options
+		minDown := parseMinBytes(r.URL.Query(), "min_down")
+		minUp := parseMinBytes(r.URL.Query(), "min_up")
+		report.TopDomains = filterMinBytes(report.TopDomains, minDown, minUp,
+			func(d domainSummary) int64 { return d.BytesIn }, func(d domainSummary) int64 { return d.BytesOut })
+		report.Timeline = filterMinBytes(report.Timeline, minDown, minUp,
+			func(dy daySummary) int64 { return dy.BytesIn }, func(dy daySummary) int64 { return dy.BytesOut })
+		report.MinDownloaded = minDown
+		report.MinUploaded = minUp
+		report.MinBytesOptions = minBytesOptions
 		applySort(r.URL.Query(), &report)
 		if err := deviceTemplate.Execute(w, report); err != nil {
 			http.Error(w, "render error", http.StatusInternalServerError)
@@ -174,6 +183,9 @@ type deviceReport struct {
 	ProtoOther       bool
 	Client           string
 	ClientOptions    []string
+	MinDownloaded    int64
+	MinUploaded      int64
+	MinBytesOptions  []minBytesOption
 }
 
 // hiddenField is one <input type=hidden> carried through the date-range
@@ -632,6 +644,16 @@ var deviceTemplate = template.Must(template.New("device").Funcs(funcs).Parse(`
     <select name="client">
       <option value="">All</option>
       {{range .ClientOptions}}<option value="{{.}}" {{if eq $.Client .}}selected{{end}}>{{.}}</option>{{end}}
+    </select>
+  </label>
+  <label>Min Downloaded
+    <select name="min_down">
+      {{range .MinBytesOptions}}<option value="{{.Value}}" {{if eq $.MinDownloaded .Value}}selected{{end}}>{{.Label}}</option>{{end}}
+    </select>
+  </label>
+  <label>Min Uploaded
+    <select name="min_up">
+      {{range .MinBytesOptions}}<option value="{{.Value}}" {{if eq $.MinUploaded .Value}}selected{{end}}>{{.Label}}</option>{{end}}
     </select>
   </label>
   <label class="inline" title="Gateway/router discovery and multicast-group-join probes the OS generates on its own -- zero bytes, to a local network address, never something the device's user actually did.">
