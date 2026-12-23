@@ -5,6 +5,7 @@ import Foundation
 import Network
 import NetworkExtension
 import SentryCore
+import os
 
 /// Transparently relays every UDP DNS flow (port 53) to whatever
 /// resolver the system was already going to use, observing the query
@@ -34,6 +35,7 @@ private struct UncheckedSendableBox<Value>: @unchecked Sendable {
 
 final class DNSProxyProvider: NEDNSProxyProvider {
     private var dnsQueue: DurableQueue<DNSRecord>?
+    private let logger = Logger(subsystem: "net.karst.sentry", category: "DNSProxyProvider")
 
     /// Every flow's `dnsQueue.append` lands here instead of in a `Task`
     /// of its own. Found on real hardware (2026-12-22): a `Task.detached`
@@ -210,6 +212,17 @@ final class DNSProxyProvider: NEDNSProxyProvider {
             if quietFor < Self.deadConnectionTimeout || existing.pendingByOurID.isEmpty {
                 return existing
             }
+            // The one log line this watchdog is actually for: without
+            // it, a query that times out while this branch silently
+            // replaces the connection underneath it leaves zero trace
+            // of why -- found while investigating a real "timed out on
+            // first try, worked on retry" report with nothing in the
+            // logs to confirm or rule this watchdog in or out.
+            let endpointDescription = String(describing: endpoint)
+            let abandonedCount = existing.pendingByOurID.count
+            logger.warning(
+                "watchdog: \(endpointDescription, privacy: .public) has been quiet for \(quietFor, format: .fixed(precision: 1))s with \(abandonedCount, privacy: .public) quer(ies) still pending on it -- replacing its connection"
+            )
             existing.connection.cancel()
             statesByEndpoint[endpoint] = nil
         }
