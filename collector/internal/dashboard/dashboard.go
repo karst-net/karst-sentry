@@ -667,9 +667,9 @@ var deviceTemplate = template.Must(template.New("device").Funcs(funcs).Parse(`
       {{range .MinBytesOptions}}<option value="{{.Value}}" {{if eq $.MinUploaded .Value}}selected{{end}}>{{.Label}}</option>{{end}}
     </select>
   </label>
-  <label class="inline" title="Gateway/router discovery and multicast-group-join probes the OS generates on its own -- zero bytes, to a local network address, never something the device's user actually did.">
+  <label class="inline" title="Home-network infrastructure: the router/gateway, Wi-Fi mesh nodes, multicast-group-join probes, and Tailscale's own control-plane/relay traffic -- never something the device's user actually did.">
     <input type="checkbox" name="noise" value="show" {{if .ShowNoise}}checked{{end}}>
-    Show gateway/multicast noise{{if gt .HiddenNoiseCount 0}} ({{.HiddenNoiseCount}} hidden){{end}}
+    Show network infrastructure noise{{if gt .HiddenNoiseCount 0}} ({{.HiddenNoiseCount}} hidden){{end}}
   </label>
   {{range .FilterHidden}}<input type="hidden" name="{{.Name}}" value="{{.Value}}">{{end}}
   <button type="submit">Apply</button>
