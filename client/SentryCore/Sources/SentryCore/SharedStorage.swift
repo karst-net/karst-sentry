@@ -39,23 +39,46 @@ public enum SharedStorage {
         try? fm.setAttributes([.posixPermissions: 0o755], ofItemAtPath: privilegedDirectory.path)
     }
 
+    // One shared instance per file, not a fresh `DurableQueue` on every
+    // call -- found on real hardware (2026-12-22): `FilterDataProvider`
+    // and `ReportingTimer` both run in the same `KarstSentryFilter`
+    // process and both call `flowQueue()`, but a fresh instance each
+    // time meant each held its own, uncoordinated `NSLock` over the same
+    // file -- the lock existed, but it never actually excluded the other
+    // caller, since they were two different locks. `static let`
+    // properties on an enum are themselves lazily initialized exactly
+    // once, thread-safe, by Swift's own runtime -- no extra
+    // synchronization needed to make this the single shared instance
+    // every caller in this process gets back.
+    private static let dnsQueueInstance = DurableQueue<DNSRecord>(
+        fileURL: privilegedDirectory.appendingPathComponent("dns-queue.jsonl")
+    )
+    private static let flowQueueInstance = DurableQueue<FlowRecord>(
+        fileURL: privilegedDirectory.appendingPathComponent("flow-queue.jsonl")
+    )
+    private static let uploadQueueInstance = DurableQueue<VisitEvent>(
+        fileURL: privilegedDirectory.appendingPathComponent("upload-queue.jsonl")
+    )
+    private static let reportedLogInstance = DurableQueue<VisitEvent>(
+        fileURL: privilegedDirectory.appendingPathComponent("reported-log.jsonl")
+    )
+
     /// Written by `KarstSentryDNSProxy`, read and drained by
-    /// `KarstSentryFilter`'s `ReportingTimer`.
-    public static func dnsQueue() -> DurableQueue<DNSRecord> {
-        DurableQueue(fileURL: privilegedDirectory.appendingPathComponent("dns-queue.jsonl"))
-    }
+    /// `KarstSentryFilter`'s `ReportingTimer`. Those are two different
+    /// OS processes -- this instance being shared only helps callers
+    /// within the same process; see `DurableQueue`'s own doc comment for
+    /// why cross-process callers were never covered by its `lock` to
+    /// begin with.
+    public static func dnsQueue() -> DurableQueue<DNSRecord> { dnsQueueInstance }
 
     /// Written by `KarstSentryFilter`, read and drained by that same
-    /// process's own `ReportingTimer`.
-    public static func flowQueue() -> DurableQueue<FlowRecord> {
-        DurableQueue(fileURL: privilegedDirectory.appendingPathComponent("flow-queue.jsonl"))
-    }
+    /// process's own `ReportingTimer` -- the same-process case this
+    /// instance being shared actually fixes.
+    public static func flowQueue() -> DurableQueue<FlowRecord> { flowQueueInstance }
 
     /// Written by `ReportingTimer`'s correlation pass, drained by
-    /// `Uploader`.
-    public static func uploadQueue() -> DurableQueue<VisitEvent> {
-        DurableQueue(fileURL: privilegedDirectory.appendingPathComponent("upload-queue.jsonl"))
-    }
+    /// `Uploader` -- also both within `KarstSentryFilter`.
+    public static func uploadQueue() -> DurableQueue<VisitEvent> { uploadQueueInstance }
 
     /// A bounded, rolling log of events `Uploader` has already
     /// successfully uploaded -- not a durable source of truth anything
@@ -64,7 +87,5 @@ public enum SharedStorage {
     /// activity" menu. Per the explicit design choice that the
     /// monitored user *can* see what's been reported here -- only the
     /// collector's own dashboard shows more than this log's cap.
-    public static func reportedLog() -> DurableQueue<VisitEvent> {
-        DurableQueue(fileURL: privilegedDirectory.appendingPathComponent("reported-log.jsonl"))
-    }
+    public static func reportedLog() -> DurableQueue<VisitEvent> { reportedLogInstance }
 }
