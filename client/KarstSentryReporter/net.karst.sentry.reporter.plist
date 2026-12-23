@@ -1,0 +1,43 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+  SPDX-License-Identifier: MIT OR Apache-2.0
+  Copyright the karst-sentry contributors.
+
+  Registered via SMAppService.daemon(plistName:) from
+  KarstSentryStatus's AppDelegate, which is what actually puts this in
+  the `system/` launchd domain (root, not the console user): not
+  anything in this file itself. SMAppService requires this exact path
+  inside the app bundle, Contents/Library/LaunchDaemons/<label>.plist,
+  to find it at all.
+
+  StartInterval, not a resident process with its own timer: see
+  KarstSentryReporter/Sources/KarstSentryReporter/main.swift's own
+  header comment for why one short-lived flush per interval is enough,
+  and why launchd itself (not RunAtLoad racing a StartInterval) is what
+  guarantees no two flushes ever overlap.
+
+  ProgramArguments' path assumes this app is installed at the fixed
+  location client/README.md's install step actually uses,
+  /Applications/KarstSentryStatus.app: same assumption
+  NetworkExtensionConfigurator.swift already makes for the two System
+  Extensions' own bundle paths.
+-->
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <key>Label</key>
+    <string>net.karst.sentry.reporter</string>
+    <key>ProgramArguments</key>
+    <array>
+        <string>/Applications/KarstSentryStatus.app/Contents/Library/LaunchDaemons/net.karst.sentry.reporter</string>
+    </array>
+    <key>StartInterval</key>
+    <integer>300</integer>
+    <key>RunAtLoad</key>
+    <true/>
+    <key>AssociatedBundleIdentifiers</key>
+    <array>
+        <string>net.karst.sentry.status</string>
+    </array>
+</dict>
+</plist>

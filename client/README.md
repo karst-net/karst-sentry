@@ -36,24 +36,33 @@ gets compiler/linker feedback, not Xcode's UI.
   `NEProvider.startSystemExtensionMode()` + `dispatchMain()`, same as
   karst's `KarstPacketTunnel/main.swift`).
 - `KarstSentryFilter/` — `NEFilterDataProvider` System Extension, same
-  shape as `KarstSentryDNSProxy`, plus `ReportingTimer.swift`: a
-  `DispatchSourceTimer`-driven periodic correlate-and-upload pass,
-  moved here from the host app's own (now deleted) `ReportingLoop` —
-  found on real hardware (2026-12-21) that running it in a
-  standard-user process let a standard user both delete the on-disk
-  queues directly and stop reporting with one click (Quit), neither
-  needing admin rights. Running it here, as root, against
-  `SharedStorage.privilegedDirectory` (also root-owned, see
-  docs/ARCHITECTURE.md) closes both.
+  shape as `KarstSentryDNSProxy`, plus `CorrelationTimer.swift`: a
+  `DispatchSourceTimer`-driven periodic correlation pass, moved here
+  from the host app's own (now deleted) `ReportingLoop` — found on real
+  hardware (2026-12-21) that running it in a standard-user process let
+  a standard user both delete the on-disk queues directly and stop
+  reporting with one click (Quit), neither needing admin rights.
+  Running it here, as root, against `SharedStorage.privilegedDirectory`
+  (also root-owned, see docs/ARCHITECTURE.md) closes both.
+- `KarstSentryReporter/` — a plain root LaunchDaemon (not a System
+  Extension), `launchd`-invoked every 300s (its own
+  `net.karst.sentry.reporter.plist`) to drain the upload queue
+  `KarstSentryFilter`'s correlation pass fills. Its own separate
+  process, not folded into `KarstSentryFilter` above, because of
+  karst-net/karst-sentry#41: confirmed on real hardware that a Network
+  Extension provider's own networking can't reach anything off the
+  local network at all, which uploading necessarily needs to. See
+  `SentryCore`'s `Uploader.swift` doc comment.
 
-Each of the three non-`SentryCore` packages carries its own `Info.plist`
-and `.entitlements` file alongside `Package.swift` — `swift build` doesn't
-read either (there's no bundling/signing step here yet, matching karst's
-own packaging split: a plain package build, and a separate script that
-stages `Info.plist`/entitlements into a real signed bundle). They exist so
-the real values are written down, reviewed, and ready for whoever adds
-that packaging script, instead of being invented at that point from
-scratch. `net.karst.sentry.*` bundle identifiers, `group.net.karst.sentry`
+Each of the four non-`SentryCore` packages carries its own
+`.entitlements` file alongside `Package.swift` — `swift build` doesn't
+read it (that's `build-macos-app.sh`'s job, once a real bundle exists to
+sign). The three with a bundle of their own (every one but
+`KarstSentryReporter`, a bare LaunchDaemon binary with no bundle, just
+its own launchd plist instead) also carry an `Info.plist` the same way.
+They exist so the real values are written down, reviewed, and not
+invented from scratch at packaging time. `net.karst.sentry.*` bundle
+identifiers, `group.net.karst.sentry`
 App Group, and `TEAMID` as a literal placeholder for your real 10-character
 Apple Developer Team ID throughout — replace every `TEAMID` occurrence
 before actually signing anything.
@@ -94,7 +103,7 @@ resolvable without a full Xcode install, and Swift Testing ships with the
 toolchain, so this (unlike the two extension packages) also runs on a
 Command-Line-Tools-only Mac, not only in CI.
 
-## Building the other three packages
+## Building the other four packages
 
 Each depends on `SentryCore` via a local SwiftPM path dependency
 (`Package.swift`'s `.package(path: "../SentryCore")`) — no Xcode package
@@ -104,6 +113,7 @@ graph to resolve, just:
 cd KarstSentryStatus && swift build
 cd KarstSentryDNSProxy && swift build
 cd KarstSentryFilter && swift build
+cd KarstSentryReporter && swift build
 ```
 
 These need the real `NetworkExtension`/`AppKit`/`SystemExtensions` SDKs —
@@ -166,9 +176,10 @@ happened yet:
 
 ## Enrollment and config
 
-`KarstSentryFilter`'s `ReportingTimer` reads `config.json`
-(`AgentConfig.load`) — `device_id`, `token`, `collector_url` — from
-`SharedStorage.privilegedDirectory`, **not** the App Group container:
+`KarstSentryFilter`'s `CorrelationTimer` and `KarstSentryReporter` both
+read `config.json` (`AgentConfig.load`) — `device_id`, `token`,
+`collector_url` — from `SharedStorage.privilegedDirectory`, **not** the
+App Group container:
 found on real hardware (2026-12-21) enrolling a real test device that
 `containerURL(forSecurityApplicationGroupIdentifier:)` resolves per the
 *calling process's* own UID, so the host app (console user) and the two
@@ -191,12 +202,17 @@ EOF
 sudo chmod 644 "/Library/Application Support/net.karst.sentry/config.json"
 ```
 
-`KarstSentryFilter` only reads this once, at process startup — after
-writing it, either wait for the OS to naturally restart that extension,
-or force it (`sudo kill <pid>`, found by `ps aux | grep KarstSentryFilter`)
-to pick it up immediately. **Found on real hardware (2026-12-21):
-killing the filter extension can briefly disrupt the Mac's own network
-connectivity** (plausibly `NEFilterProviderConfiguration.disableDefaultDrop`
+`KarstSentryReporter` re-reads this fresh on every 300s `launchd`
+invocation (it isn't a resident process — see its own `main.swift`), so
+a `collector_url`/`token` change there takes effect on its own within
+five minutes, nothing to force. `KarstSentryFilter` still only reads
+this once, at process startup, for its own one-time "am I enrolled at
+all" check — after writing it, either wait for the OS to naturally
+restart that extension, or force it (`sudo kill <pid>`, found by
+`ps aux | grep KarstSentryFilter`) to pick it up immediately. **Found on
+real hardware (2026-12-21): killing the filter extension can briefly
+disrupt the Mac's own network connectivity**
+(plausibly `NEFilterProviderConfiguration.disableDefaultDrop`
 defaulting to `false`, meaning new flows are dropped while no filter
 provider is active) — expect a brief SSH/network hiccup immediately
 after, not a sign anything is actually broken.

@@ -127,6 +127,7 @@ build_product() {
 status_bin="$(build_product KarstSentryStatus KarstSentryStatus)"
 dnsproxy_bin="$(build_product KarstSentryDNSProxy KarstSentryDNSProxy)"
 filter_bin="$(build_product KarstSentryFilter KarstSentryFilter)"
+reporter_bin="$(build_product KarstSentryReporter KarstSentryReporter)"
 
 stage_bundle() {
   local bundle="$1" binary_name="$2" binary_path="$3" info_plist="$4"
@@ -154,6 +155,19 @@ stage_bundle "$dnsproxy_ext" KarstSentryDNSProxy "$dnsproxy_bin" "$root/KarstSen
 echo "==> staging net.karst.sentry.filter.systemextension"
 filter_ext="$app/Contents/Library/SystemExtensions/net.karst.sentry.filter.systemextension"
 stage_bundle "$filter_ext" KarstSentryFilter "$filter_bin" "$root/KarstSentryFilter/Info.plist"
+
+# Not a .systemextension bundle like the two above, and not staged via
+# stage_bundle: net.karst.sentry.reporter is a plain LaunchDaemon helper,
+# not a System Extension, so it has no Info.plist of its own to patch a
+# version into -- just the binary plus its launchd plist, at the exact
+# path SMAppService.daemon(plistName:) requires
+# (Contents/Library/LaunchDaemons/<label>.plist) inside this app bundle.
+echo "==> staging net.karst.sentry.reporter"
+reporter_dir="$app/Contents/Library/LaunchDaemons"
+mkdir -p "$reporter_dir"
+cp "$reporter_bin" "$reporter_dir/net.karst.sentry.reporter"
+chmod 0755 "$reporter_dir/net.karst.sentry.reporter"
+cp "$root/KarstSentryReporter/net.karst.sentry.reporter.plist" "$reporter_dir/net.karst.sentry.reporter.plist"
 
 # ── signing ──────────────────────────────────────────────────────────────
 # Same two helpers as karst's own build-macos-pkg.sh, unchanged.
@@ -212,6 +226,24 @@ if [ -n "$codesign_identity" ]; then
     --sign "$codesign_identity" "$filter_ext"
   codesign --verify --strict --verbose=2 "$filter_ext"
 
+  # No embed_profile call: net.karst.sentry.reporter carries none of the
+  # restricted entitlements (NetworkExtension, System-Extension-install)
+  # that need a provisioning profile to validate -- see
+  # KarstSentryReporter/Reporter.entitlements' own header comment.
+  echo "==> codesign net.karst.sentry.reporter"
+  # --identifier explicitly: with no Info.plist to derive one from (this
+  # is a bare executable, not a bundle), codesign falls back to
+  # guessing one out of whatever reverse-DNS-looking strings happen to
+  # be embedded in the binary -- found by inspecting a real signed
+  # build (2026-12-23): it picked "net.karst.sentry" (truncated, missing
+  # ".reporter") out of this binary's own os.Logger subsystem strings,
+  # not anything meant to identify it.
+  codesign_with_timestamp \
+    --identifier net.karst.sentry.reporter \
+    --entitlements "$root/KarstSentryReporter/Reporter.entitlements" \
+    --sign "$codesign_identity" "$reporter_dir/net.karst.sentry.reporter"
+  codesign --verify --strict --verbose=2 "$reporter_dir/net.karst.sentry.reporter"
+
   embed_profile KARST_SENTRY_PROVISION_PROFILE_STATUS "$app" "KarstSentryStatus.app"
   echo "==> codesign KarstSentryStatus.app"
   # One pass over the whole bundle, the two already-signed extensions
@@ -222,7 +254,7 @@ if [ -n "$codesign_identity" ]; then
     --sign "$codesign_identity" "$app"
   codesign --verify --strict --verbose=2 "$app"
 else
-  echo "==> no Developer ID Application identity: $app and both extensions will be UNSIGNED"
+  echo "==> no Developer ID Application identity: $app, both extensions, and the reporter daemon will be UNSIGNED"
   [ "$require_signing" -eq 0 ] || { echo "error: --require-signing" >&2; exit 1; }
 fi
 

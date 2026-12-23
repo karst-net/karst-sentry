@@ -3,11 +3,13 @@
 
 /// Drains the DNS and flow queues the two extensions write to, correlates
 /// them, and appends the result to the upload queue. Driven by a
-/// periodic timer in `KarstSentryFilter`'s own `ReportingTimer` -- moved
-/// there from the main app (found on real hardware, 2026-12-21: running
-/// this from a standard-user-level process left its queues, and the
-/// ability to pause reporting, inside that same standard user's own
-/// reach) -- see docs/ARCHITECTURE.md.
+/// periodic timer in `KarstSentryFilter`'s own `CorrelationTimer` --
+/// moved there from the main app (found on real hardware, 2026-12-21:
+/// running this from a standard-user-level process left its queues, and
+/// the ability to pause reporting, inside that same standard user's own
+/// reach) -- see docs/ARCHITECTURE.md. The upload queue this appends to
+/// is drained by a separate process entirely, `net.karst.sentry.reporter`
+/// (see `Uploader`'s own doc comment for why).
 public final class CorrelationRunner {
     private let dnsQueue: DurableQueue<DNSRecord>
     private let flowQueue: DurableQueue<FlowRecord>

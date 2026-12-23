@@ -13,11 +13,11 @@ autoreleasepool {
 
 // Runs for as long as this process does, independent of
 // `startFilter`/`stopFilter`'s own provider lifecycle -- see
-// ReportingTimer's own doc comment for why this lives here at all
-// rather than in the host app. `reportingTimer` is a top-level `let`,
+// CorrelationTimer's own doc comment for why this lives here at all
+// rather than in the host app. `correlationTimer` is a top-level `let`,
 // so it (and the `DispatchSourceTimer` it holds) stays alive for the
 // process's lifetime, same as `dispatchMain()` below never returning.
-let reportingTimer = ReportingTimer()
-reportingTimer?.start()
+let correlationTimer = CorrelationTimer()
+correlationTimer?.start()
 
 dispatchMain()

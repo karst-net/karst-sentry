@@ -2,6 +2,7 @@
 // Copyright the karst-sentry contributors.
 
 import AppKit
+import ServiceManagement
 import os.log
 
 /// The whole app: one `NSStatusItem` whose menu explains that reporting
@@ -9,17 +10,19 @@ import os.log
 /// activation policy.
 ///
 /// This app no longer does any of the actual capturing, correlating, or
-/// uploading -- that moved to `KarstSentryFilter`'s own `ReportingTimer`
-/// (found on real hardware, 2026-12-21: running it here meant a standard
-/// user could both delete the on-disk queues this app's old
-/// `ReportingLoop` drained, straight out of its own App Group container,
-/// and stop reporting entirely just by quitting this app -- neither
-/// needed admin rights). Quitting this app now changes nothing about
-/// reporting: the two System Extensions capture, correlate, and upload
-/// independently of whether this process is even running, and a
-/// standard user account can't disable those -- see docs/THREAT-MODEL.md.
-/// All this app still does is ask macOS to activate/configure them; it
-/// no longer displays anything from `SharedStorage.reportedLog()` -- the
+/// uploading -- that moved to `KarstSentryFilter`'s own
+/// `CorrelationTimer` (found on real hardware, 2026-12-21: running it
+/// here meant a standard user could both delete the on-disk queues this
+/// app's old `ReportingLoop` drained, straight out of its own App Group
+/// container, and stop reporting entirely just by quitting this app --
+/// neither needed admin rights). Quitting this app now changes nothing
+/// about reporting: the two System Extensions capture and correlate,
+/// and `net.karst.sentry.reporter` (a separate root LaunchDaemon,
+/// registered below) uploads, independently of whether this process is
+/// even running, and a standard user account can't disable any of them
+/// -- see docs/THREAT-MODEL.md. All this app still does is ask macOS to
+/// activate/configure the extensions and register that daemon; it no
+/// longer displays anything from `SharedStorage.reportedLog()` -- the
 /// collector's own dashboard is where report contents are reviewed.
 final class AppDelegate: NSObject, NSApplicationDelegate {
     private static let log = OSLog(subsystem: "net.karst.sentry.status", category: "app")
@@ -69,6 +72,27 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                     os_log("activation request for %{public}@ failed: %{public}@", log: Self.log, type: .error, identifier, String(describing: error))
                 }
             }
+        }
+
+        Self.registerReporterDaemon()
+    }
+
+    /// Registers `net.karst.sentry.reporter` (see that target's own
+    /// main.swift) in the `system/` launchd domain -- `.daemon`, not
+    /// `.agent`, is specifically what keeps it root-scoped rather than
+    /// the console user's own, the same tamper-resistance bar the two
+    /// System Extensions are already held to. Idempotent and safe to
+    /// call every launch, same as the extension-activation loop above:
+    /// `register()` is a no-op once already `.enabled`, and this is the
+    /// only way to pick up a replaced daemon binary after an update.
+    private static func registerReporterDaemon() {
+        let service = SMAppService.daemon(plistName: "net.karst.sentry.reporter.plist")
+        guard service.status != .enabled else { return }
+        do {
+            try service.register()
+            os_log("registered net.karst.sentry.reporter", log: log, type: .info)
+        } catch {
+            os_log("failed to register net.karst.sentry.reporter: %{public}@", log: log, type: .error, String(describing: error))
         }
     }
 
