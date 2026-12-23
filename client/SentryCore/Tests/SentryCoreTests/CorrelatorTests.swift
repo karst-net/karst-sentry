@@ -13,7 +13,7 @@ struct CorrelatorTests {
         correlator.observe(DNSRecord(ts: now, qname: "example.com", resolvedIPs: ["93.184.216.34"]))
 
         let flow = FlowRecord(
-            ts: now.addingTimeInterval(1), remoteIP: "93.184.216.34", port: 443, proto: "TCP",
+            ts: now.addingTimeInterval(1), remoteIP: "93.184.216.34", port: 443, proto: "TCP", clientApp: nil,
             bytesIn: 100, bytesOut: 50, durationMS: 10
         )
         let event = correlator.resolve(flow)
@@ -25,7 +25,7 @@ struct CorrelatorTests {
     @Test func unmatchedFlowReportsNilDomainRatherThanGuessing() {
         let correlator = Correlator(window: 30)
         let flow = FlowRecord(
-            ts: Date(), remoteIP: "203.0.113.9", port: 443, proto: "TCP",
+            ts: Date(), remoteIP: "203.0.113.9", port: 443, proto: "TCP", clientApp: nil,
             bytesIn: 1, bytesOut: 1, durationMS: 1
         )
         #expect(correlator.resolve(flow).domain == nil)
@@ -37,7 +37,7 @@ struct CorrelatorTests {
         correlator.observe(DNSRecord(ts: dnsTime, qname: "stale.example.com", resolvedIPs: ["198.51.100.1"]))
 
         let flow = FlowRecord(
-            ts: Date(), remoteIP: "198.51.100.1", port: 443, proto: "TCP",
+            ts: Date(), remoteIP: "198.51.100.1", port: 443, proto: "TCP", clientApp: nil,
             bytesIn: 1, bytesOut: 1, durationMS: 1
         )
         #expect(correlator.resolve(flow).domain == nil)
@@ -50,7 +50,7 @@ struct CorrelatorTests {
         correlator.observe(DNSRecord(ts: now.addingTimeInterval(5), qname: "new.example.com", resolvedIPs: ["203.0.113.1"]))
 
         let flow = FlowRecord(
-            ts: now.addingTimeInterval(6), remoteIP: "203.0.113.1", port: 443, proto: "TCP",
+            ts: now.addingTimeInterval(6), remoteIP: "203.0.113.1", port: 443, proto: "TCP", clientApp: nil,
             bytesIn: 1, bytesOut: 1, durationMS: 1
         )
         #expect(correlator.resolve(flow).domain == "new.example.com")
