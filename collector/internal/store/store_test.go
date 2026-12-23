@@ -4,9 +4,12 @@
 package store
 
 import (
+	"database/sql"
 	"path/filepath"
 	"testing"
 	"time"
+
+	_ "modernc.org/sqlite"
 )
 
 func openTestStore(t *testing.T) *Store {
@@ -218,6 +221,48 @@ func TestOpenToleratesReverseDNSColumnAlreadyPresent(t *testing.T) {
 		t.Fatalf("second Open should tolerate an already-present reverse_dns column, got: %v", err)
 	}
 	s2.Close()
+}
+
+// TestOpenMigratesAPreexistingDatabaseMissingReverseDNS is the real
+// regression case for the bug this guards against: on a database that
+// predates the reverse_dns column entirely (built with the original
+// visit_events schema, before client_app and reverse_dns both
+// existed), schema's own CREATE TABLE IF NOT EXISTS is a no-op, so an
+// index referencing reverse_dns defined there -- rather than in
+// migrations, after the ALTER TABLE that adds the column -- would be
+// built before the column exists and fail every startup. Caught for
+// real against the production database (2026-12-23); the other Open
+// tests above all start from a database this same code already
+// created, which already has the column from CREATE TABLE and so never
+// exercises this ordering.
+func TestOpenMigratesAPreexistingDatabaseMissingReverseDNS(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "test.db")
+
+	raw, err := sql.Open("sqlite", path)
+	if err != nil {
+		t.Fatalf("open raw sqlite: %v", err)
+	}
+	if _, err := raw.Exec(`
+		CREATE TABLE devices (
+			id TEXT PRIMARY KEY, name TEXT NOT NULL, token_hash BLOB NOT NULL, created_at INTEGER NOT NULL
+		);
+		CREATE TABLE visit_events (
+			id INTEGER PRIMARY KEY AUTOINCREMENT, device_id TEXT NOT NULL, ts INTEGER NOT NULL,
+			domain TEXT, remote_ip TEXT NOT NULL, port INTEGER NOT NULL, proto TEXT NOT NULL,
+			bytes_in INTEGER NOT NULL, bytes_out INTEGER NOT NULL, duration_ms INTEGER NOT NULL
+		);
+	`); err != nil {
+		t.Fatalf("create pre-existing schema: %v", err)
+	}
+	if err := raw.Close(); err != nil {
+		t.Fatalf("close raw sqlite: %v", err)
+	}
+
+	s, err := Open(path)
+	if err != nil {
+		t.Fatalf("Open should migrate a pre-existing database missing reverse_dns, got: %v", err)
+	}
+	s.Close()
 }
 
 func TestRemoteIPsNeedingReverseDNSOnlyReturnsUnattemptedUnresolvedIPs(t *testing.T) {

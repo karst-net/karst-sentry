@@ -42,9 +42,6 @@ CREATE TABLE IF NOT EXISTS visit_events (
 );
 
 CREATE INDEX IF NOT EXISTS visit_events_device_ts ON visit_events(device_id, ts);
-
-CREATE INDEX IF NOT EXISTS visit_events_needs_reverse_dns
-	ON visit_events(remote_ip) WHERE domain IS NULL AND reverse_dns IS NULL;
 `
 
 // migrations runs against a database that may already have the
@@ -55,6 +52,15 @@ CREATE INDEX IF NOT EXISTS visit_events_needs_reverse_dns
 // wording for that, checked by substring since the driver doesn't
 // expose a typed error for it), so this stays a no-op on every later
 // startup.
+//
+// The reverse_dns partial index runs here too, not in schema's own
+// CREATE TABLE -- on an existing database, schema's CREATE TABLE IF NOT
+// EXISTS is a no-op, so an index referencing reverse_dns there would be
+// built before the ALTER TABLE below ever adds that column, failing
+// with "no such column: reverse_dns" (caught the hard way, by an actual
+// deploy against the already-populated production database crashing on
+// startup -- a fresh, empty database never exercises this ordering
+// since CREATE TABLE there already includes the column).
 func migrations(db *sql.DB) error {
 	for _, stmt := range []string{
 		`ALTER TABLE visit_events ADD COLUMN client_app TEXT`,
@@ -66,6 +72,12 @@ func migrations(db *sql.DB) error {
 			}
 			return fmt.Errorf("run migration %q: %w", stmt, err)
 		}
+	}
+	if _, err := db.Exec(`
+		CREATE INDEX IF NOT EXISTS visit_events_needs_reverse_dns
+			ON visit_events(remote_ip) WHERE domain IS NULL AND reverse_dns IS NULL
+	`); err != nil {
+		return fmt.Errorf("create reverse dns index: %w", err)
 	}
 	return nil
 }
