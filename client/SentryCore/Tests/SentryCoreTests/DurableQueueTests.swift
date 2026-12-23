@@ -4,6 +4,11 @@
 import Foundation
 import Testing
 @testable import SentryCore
+#if canImport(Darwin)
+import Darwin
+#else
+import Glibc
+#endif
 
 struct DurableQueueTests {
     func makeQueue() -> DurableQueue<VisitEvent> {
@@ -43,6 +48,40 @@ struct DurableQueueTests {
     @Test func emptyQueueHasNoPendingEvents() throws {
         let queue = makeQueue()
         #expect(try queue.pending().count == 0)
+    }
+
+    // karst-net/karst-sentry#41 split uploadQueue's writer
+    // (KarstSentryFilter's correlation pass) and its reader/remover
+    // (KarstSentryReporter) into two separate processes -- each with
+    // its own DurableQueue instance, and so its own, mutually-unaware
+    // `NSLock`. This test stands in for that: `queue` below is a
+    // *second*, independent instance on the same file as the raw file
+    // descriptor it's racing against (an `NSLock` from a third instance
+    // would be just as irrelevant to it as an entirely different
+    // process's would be). If cross-process locking weren't actually
+    // taking effect, `append` would return immediately, indifferent to
+    // the file being held locked elsewhere.
+    @Test func appendWaitsForAnotherHolderOfTheFileLock() throws {
+        let dir = FileManager.default.temporaryDirectory
+        let url = dir.appendingPathComponent("karst-sentry-test-\(UUID().uuidString).jsonl")
+        FileManager.default.createFile(atPath: url.path, contents: nil)
+        let queue = DurableQueue<VisitEvent>(fileURL: url)
+
+        let fd = open(url.path, O_RDONLY)
+        #expect(fd >= 0)
+        defer { close(fd) }
+        #expect(flock(fd, LOCK_EX) == 0)
+
+        let holdSeconds = 0.3
+        DispatchQueue.global().asyncAfter(deadline: .now() + holdSeconds) {
+            flock(fd, LOCK_UN)
+        }
+
+        let started = Date()
+        try queue.append(sampleEvent())
+        let elapsed = Date().timeIntervalSince(started)
+
+        #expect(elapsed >= holdSeconds * 0.8)
     }
 
     @Test func genericOverDNSRecordAndFlowRecord() throws {

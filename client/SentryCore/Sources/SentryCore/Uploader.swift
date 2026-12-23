@@ -27,6 +27,17 @@ public enum UploaderError: Error {
 /// NDJSON body -- the collector also accepts a gzip-encoded body
 /// (`Content-Encoding: gzip`) but at this prototype's data volumes the
 /// complexity of gzip-framing on the client isn't worth it yet.
+///
+/// Driven by `KarstSentryReporter`, a plain root LaunchDaemon -- not a
+/// Network Extension provider, unlike where this ran before (karst-net/
+/// karst-sentry#41): confirmed on real hardware that a Network
+/// Extension provider's own networking cannot reach anything off the
+/// local network at all, which `flush` below necessarily needs to.
+/// `queue` is now drained from a different process than the one that
+/// appends to it (`KarstSentryFilter`'s `CorrelationTimer`) -- safe only
+/// because `DurableQueue` itself takes a cross-process (`flock`) lock
+/// now, not just its own in-process one; see that type's own doc
+/// comment.
 public final class Uploader {
     private let config: UploaderConfig
     private let queue: DurableQueue<VisitEvent>

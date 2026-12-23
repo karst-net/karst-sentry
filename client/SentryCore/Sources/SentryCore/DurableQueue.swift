@@ -10,6 +10,12 @@ import Foundation
 #if canImport(os)
 import os
 #endif
+// `flock` (below, in `timed`), same Darwin/Glibc split as DNSMessage.swift.
+#if canImport(Darwin)
+import Darwin
+#else
+import Glibc
+#endif
 
 /// An append-only on-disk queue of pending `Record`s, one JSON object per
 /// line. Durable across a process restarting, the Mac sleeping, or a
@@ -40,6 +46,26 @@ import os
 /// Fixed in `SharedStorage`, which now hands out one shared instance per
 /// file; this type's own `lock` still only covers same-instance callers,
 /// which is why that fix had to live there and not here.
+///
+/// `lock` alone stopped being enough once `uploadQueue` got a second
+/// process touching it (karst-net/karst-sentry's move of uploading out
+/// of `KarstSentryFilter` into its own `net.karst.sentry.reporter`
+/// LaunchDaemon, to get past a Network Extension provider's own
+/// networking being unable to reach anything off the local network):
+/// `KarstSentryFilter`'s correlator appends to `uploadQueue` from its own
+/// process, the reporter daemon's `removeFirst` reads and rewrites it
+/// from a *different* process, with a different `lock` instance that
+/// knows nothing about the first one. `removeFirst`'s rewrite reads the
+/// whole file, then atomically replaces it with everything but the first
+/// `count` lines -- if an `append` from the other process lands between
+/// that read and that replace, the replace's atomic write is still based
+/// on the stale pre-append read, and silently discards the freshly
+/// appended, never-uploaded record when it overwrites the file. `timed`
+/// below closes that gap with `flock` (an OS-level, cross-process lock on
+/// the file itself, unlike `lock`), held for exactly the same span `lock`
+/// already was -- same reasoning either way: a process-local `NSLock`
+/// has nothing to say about what a different process's file descriptor
+/// is doing to the same path.
 public final class DurableQueue<Record: Codable> {
     private let fileURL: URL
     private let lock = NSLock()
@@ -78,8 +104,27 @@ public final class DurableQueue<Record: Codable> {
     private func timed<T>(_ operation: String, _ body: () throws -> T) rethrows -> T {
         let waitStart = Date()
         lock.lock()
-        let acquired = Date()
         defer { lock.unlock() }
+
+        // A separate, independently-opened file descriptor purely for
+        // `flock` -- not reused for the actual read/write `body` below
+        // does on its own, since `flock`'s cross-process exclusion comes
+        // from holding this descriptor's lock for `body`'s whole
+        // duration, not from which descriptor the I/O itself happens
+        // through. `O_RDONLY`/no-create: `init` already guarantees the
+        // file exists before any `DurableQueue` method can be called.
+        let fd = open(fileURL.path, O_RDONLY)
+        if fd >= 0 {
+            flock(fd, LOCK_EX)
+        }
+        defer {
+            if fd >= 0 {
+                flock(fd, LOCK_UN)
+                close(fd)
+            }
+        }
+
+        let acquired = Date()
         let result = try body()
         let finished = Date()
 

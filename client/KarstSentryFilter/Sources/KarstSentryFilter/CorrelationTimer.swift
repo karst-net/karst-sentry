@@ -5,8 +5,20 @@ import Foundation
 import os.log
 import SentryCore
 
-/// Drives this process's periodic reporting work: correlate whatever
-/// both extensions have queued on disk, then upload whatever's ready.
+/// Drives this process's periodic correlation work: joins whatever both
+/// extensions have queued on disk into `uploadQueue`, ready for
+/// `net.karst.sentry.reporter` (a separate LaunchDaemon) to upload.
+///
+/// Was `ReportingTimer`, and did the uploading too, until karst-net/
+/// karst-sentry#41: confirmed on real hardware that a Network Extension
+/// provider's own networking cannot reach anything off the local
+/// network at all (not just VPN tunnels, as first suspected -- a public,
+/// port-forwarded address timed out identically from a genuinely
+/// different network), which is architectural, not fixable by changing
+/// what `collector_url` points at. Correlation itself is unaffected --
+/// it's pure local disk I/O, no networking -- so it stays here; only
+/// the upload step moved to a plain (non-NE) root LaunchDaemon, which
+/// isn't subject to that restriction. See docs/ARCHITECTURE.md.
 ///
 /// Moved here from `KarstSentryStatus`'s own `ReportingLoop` (now
 /// deleted): found on real hardware (2026-12-21) that running this from
@@ -26,23 +38,22 @@ import SentryCore
 /// Foundation `Timer` needs an active `CFRunLoop` pumped to fire and
 /// isn't guaranteed one here, where a GCD-native timer is.
 ///
-/// Not actor-isolated: `tick()`'s `Task` captures `runner`/`uploader`/
-/// `logger` directly (not `self`), and both `CorrelationRunner` and
-/// `Uploader` are `@unchecked Sendable` for exactly this -- no need for
-/// the `@MainActor` trick `ReportingLoop` used, since there's no AppKit
-/// main-thread requirement here to begin with.
-final class ReportingTimer {
-    private let logger = Logger(subsystem: "net.karst.sentry", category: "ReportingTimer")
+/// Not actor-isolated: `tick()`'s `Task` captures `runner`/`logger`
+/// directly (not `self`), and `CorrelationRunner` is `@unchecked
+/// Sendable` for exactly this -- no need for the `@MainActor` trick
+/// `ReportingLoop` used, since there's no AppKit main-thread requirement
+/// here to begin with.
+final class CorrelationTimer {
+    private let logger = Logger(subsystem: "net.karst.sentry", category: "CorrelationTimer")
     private var timerSource: DispatchSourceTimer?
     private let runner: CorrelationRunner
-    private let uploader: Uploader
 
     init?() {
         SharedStorage.ensurePrivilegedDirectory()
-        guard let config = AgentConfig.load() else {
+        guard AgentConfig.load() != nil else {
             os_log(
                 "no AgentConfig found in the privileged directory -- not enrolled yet, see client/README.md",
-                log: OSLog(subsystem: "net.karst.sentry", category: "ReportingTimer"), type: .info
+                log: OSLog(subsystem: "net.karst.sentry", category: "CorrelationTimer"), type: .info
             )
             return nil
         }
@@ -50,11 +61,6 @@ final class ReportingTimer {
             dnsQueue: SharedStorage.dnsQueue(),
             flowQueue: SharedStorage.flowQueue(),
             uploadQueue: SharedStorage.uploadQueue()
-        )
-        uploader = Uploader(
-            config: UploaderConfig(collectorURL: config.collectorURL, deviceID: config.deviceID, token: config.token),
-            queue: SharedStorage.uploadQueue(),
-            reportedLog: SharedStorage.reportedLog()
         )
     }
 
@@ -68,23 +74,21 @@ final class ReportingTimer {
     }
 
     private func tick() {
-        Task { [runner, uploader, logger] in
+        Task { [runner, logger] in
             let started = Date()
             do {
                 let correlated = try runner.run()
-                let correlatedAt = Date()
-                let uploaded = try await uploader.flush()
                 let finished = Date()
 
                 // Logged every tick (unlike DurableQueue's own
                 // threshold-based warnings), since a tick is already
                 // rare (every 300s) rather than per-flow -- this is
                 // what would show whether a slow tick is spent
-                // correlating, uploading, or neither (e.g. waiting on
-                // `DurableQueue`'s lock, which logs its own wait time
-                // separately if that's where it went).
+                // correlating or waiting (e.g. on `DurableQueue`'s lock,
+                // which logs its own wait time separately if that's
+                // where it went).
                 logger.debug(
-                    "correlated \(correlated) flows in \(correlatedAt.timeIntervalSince(started), format: .fixed(precision: 3))s, uploaded \(uploaded) events in \(finished.timeIntervalSince(correlatedAt), format: .fixed(precision: 3))s"
+                    "correlated \(correlated) flows in \(finished.timeIntervalSince(started), format: .fixed(precision: 3))s"
                 )
             } catch {
                 // Deliberately not surfaced anywhere a monitored user
@@ -94,14 +98,11 @@ final class ReportingTimer {
                 // report contents. os_log is for an administrator
                 // debugging this on the device directly (Console.app).
                 //
-                // `.public`: this is a networking-error description (a
-                // failed connection to our own collector), never report
-                // contents (no visited domain/IP), so os_log's default
-                // privacy redaction has nothing here worth hiding --
-                // and hides exactly the detail (e.g. which DNS/routing
-                // failure) an administrator debugging a reporting outage
-                // on the device directly needs to see.
-                logger.error("reporting pass failed: \(error.localizedDescription, privacy: .public)")
+                // `.public`: this describes a local correlation failure
+                // (disk I/O), never report contents (no visited
+                // domain/IP), so os_log's default privacy redaction has
+                // nothing here worth hiding.
+                logger.error("correlation pass failed: \(error.localizedDescription, privacy: .public)")
             }
         }
     }
