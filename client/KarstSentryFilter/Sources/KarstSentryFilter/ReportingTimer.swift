@@ -93,7 +93,15 @@ final class ReportingTimer {
                 // events only) and the collector's own dashboard show
                 // report contents. os_log is for an administrator
                 // debugging this on the device directly (Console.app).
-                logger.error("reporting pass failed: \(error.localizedDescription)")
+                //
+                // `.public`: this is a networking-error description (a
+                // failed connection to our own collector), never report
+                // contents (no visited domain/IP), so os_log's default
+                // privacy redaction has nothing here worth hiding --
+                // and hides exactly the detail (e.g. which DNS/routing
+                // failure) an administrator debugging a reporting outage
+                // on the device directly needs to see.
+                logger.error("reporting pass failed: \(error.localizedDescription, privacy: .public)")
             }
         }
     }
