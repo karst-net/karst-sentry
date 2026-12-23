@@ -12,7 +12,7 @@ import (
 
 func strPtr(s string) *string { return &s }
 
-func TestIsNoiseEventMatchesZeroByteGatewayAndMulticastOnly(t *testing.T) {
+func TestIsNoiseEventMatchesInfrastructureRegardlessOfByteCount(t *testing.T) {
 	cases := []struct {
 		name  string
 		event store.VisitEvent
@@ -22,10 +22,31 @@ func TestIsNoiseEventMatchesZeroByteGatewayAndMulticastOnly(t *testing.T) {
 		{"IPv4 multicast, zero bytes", store.VisitEvent{RemoteIP: "224.0.0.251", BytesIn: 0, BytesOut: 0}, true},
 		{"IPv6 multicast, zero bytes", store.VisitEvent{RemoteIP: "ff02::fb", BytesIn: 0, BytesOut: 0}, true},
 		{"unspecified IPv4, zero bytes", store.VisitEvent{RemoteIP: "0.0.0.0", BytesIn: 0, BytesOut: 0}, true},
-		{"LAN gateway but real traffic", store.VisitEvent{RemoteIP: "192.168.68.1", BytesIn: 100, BytesOut: 0}, false},
-		{"Tailscale resolver, zero bytes -- stays visible", store.VisitEvent{RemoteIP: "100.100.100.100", BytesIn: 0, BytesOut: 0}, false},
-		{"Tailscale ULA resolver, zero bytes -- stays visible", store.VisitEvent{RemoteIP: "fd7a:115c:a1e0::53", BytesIn: 0, BytesOut: 0}, false},
+		{
+			"LAN gateway with real traffic -- the router/mesh-node chatter this was added for",
+			store.VisitEvent{RemoteIP: "192.168.68.1", BytesIn: 100, BytesOut: 0}, true,
+		},
+		{
+			"Tailscale MagicDNS resolver (IPv4), real traffic",
+			store.VisitEvent{RemoteIP: "100.100.100.100", BytesIn: 100, BytesOut: 0}, true,
+		},
+		{
+			"Tailscale MagicDNS resolver (IPv6 ULA), real traffic",
+			store.VisitEvent{RemoteIP: "fd7a:115c:a1e0::53", BytesIn: 100, BytesOut: 0}, true,
+		},
+		{
+			"Tailscale DERP relay, identified only by reverse DNS since it's a public IP",
+			store.VisitEvent{RemoteIP: "203.0.113.50", BytesIn: 100, BytesOut: 50, ReverseDNS: strPtr("derp13b.tailscale.com")}, true,
+		},
+		{
+			"another tailnet peer's own address (not MagicDNS/a relay) -- stays visible per #29",
+			store.VisitEvent{RemoteIP: "100.107.194.76", BytesIn: 100, BytesOut: 50}, false,
+		},
 		{"real external host, zero bytes -- stays visible", store.VisitEvent{RemoteIP: "203.0.113.9", BytesIn: 0, BytesOut: 0}, false},
+		{
+			"real external host with a reverse DNS name that isn't Tailscale's -- stays visible",
+			store.VisitEvent{RemoteIP: "203.0.113.9", BytesIn: 100, BytesOut: 50, ReverseDNS: strPtr("ec2-203-0-113-9.compute-1.amazonaws.com")}, false,
+		},
 	}
 	for _, c := range cases {
 		if got := isNoiseEvent(c.event); got != c.want {

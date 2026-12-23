@@ -8,6 +8,7 @@ import (
 	"net/url"
 	"sort"
 	"strconv"
+	"strings"
 
 	"github.com/karst-net/karst-sentry/collector/internal/store"
 )
@@ -57,16 +58,43 @@ func isNoiseIP(ip string) bool {
 	return false
 }
 
-// isNoiseEvent reports whether e is almost certainly an OS-level
-// probe or multicast join rather than something the device's user
-// actually did: a flow that carried zero bytes in *and* out, to a
-// gateway/link-local/multicast/unspecified address. Zero bytes alone
-// isn't enough on its own -- a failed connection to a real remote
-// service (seen in practice against an ad-tracking domain) is zero
-// bytes too, but to an address nothing in noiseNets would match, so it
-// stays visible; this only catches the combination.
+// tailscaleInfraIPs are specific Tailscale-run addresses that are
+// always infrastructure, never a real peer: MagicDNS's own stub
+// resolver, at a fixed, well-known address on every tailnet. Exact IPs
+// deliberately, not the whole 100.64.0.0/10 CGNAT / fc00::/7 ULA
+// ranges those two addresses live in -- the rest of each range is a
+// real tailnet peer's own address and stays visible, per noiseNets'
+// own comment and karst-net/karst-sentry#29.
+var tailscaleInfraIPs = map[string]bool{
+	"100.100.100.100":    true,
+	"fd7a:115c:a1e0::53": true,
+}
+
+// isNoiseEvent reports whether e is almost certainly network
+// housekeeping rather than something the device's user actually did,
+// regardless of byte count: a flow into any of noiseNets' ranges
+// (gateway/private-LAN, link-local, multicast, unspecified) or
+// Tailscale's own control-plane infrastructure (its MagicDNS resolver,
+// by IP, and the DERP relay servers it falls back to when two devices
+// can't reach each other directly, caught by a reverse-DNS name match
+// since they run on ordinary public IPs noiseNets wouldn't match).
+//
+// Used to require BytesIn == 0 && BytesOut == 0 as well, on the theory
+// that a real address carrying real traffic is more likely to be
+// something the user actually did -- true for discovery/multicast
+// probes, but wrong for the private-LAN case: adding reverse-DNS
+// enrichment (2026-12-23) revealed the single largest source of
+// previously-unexplained bare-IP traffic was non-zero-byte chatter
+// with a home router and Wi-Fi mesh nodes, which this byte check let
+// straight through as if it were a visited site.
 func isNoiseEvent(e store.VisitEvent) bool {
-	return e.BytesIn == 0 && e.BytesOut == 0 && isNoiseIP(e.RemoteIP)
+	if isNoiseIP(e.RemoteIP) || tailscaleInfraIPs[e.RemoteIP] {
+		return true
+	}
+	if e.ReverseDNS != nil && strings.HasSuffix(*e.ReverseDNS, ".tailscale.com") {
+		return true
+	}
+	return false
 }
 
 // clientAppLabel renders a nil ClientApp (the agent couldn't resolve
