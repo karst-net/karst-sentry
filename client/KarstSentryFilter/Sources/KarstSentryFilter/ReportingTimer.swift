@@ -69,10 +69,23 @@ final class ReportingTimer {
 
     private func tick() {
         Task { [runner, uploader, logger] in
+            let started = Date()
             do {
                 let correlated = try runner.run()
+                let correlatedAt = Date()
                 let uploaded = try await uploader.flush()
-                logger.debug("correlated \(correlated) flows, uploaded \(uploaded) events")
+                let finished = Date()
+
+                // Logged every tick (unlike DurableQueue's own
+                // threshold-based warnings), since a tick is already
+                // rare (every 300s) rather than per-flow -- this is
+                // what would show whether a slow tick is spent
+                // correlating, uploading, or neither (e.g. waiting on
+                // `DurableQueue`'s lock, which logs its own wait time
+                // separately if that's where it went).
+                logger.debug(
+                    "correlated \(correlated) flows in \(correlatedAt.timeIntervalSince(started), format: .fixed(precision: 3))s, uploaded \(uploaded) events in \(finished.timeIntervalSince(correlatedAt), format: .fixed(precision: 3))s"
+                )
             } catch {
                 // Deliberately not surfaced anywhere a monitored user
                 // would see it: per docs/THREAT-MODEL.md, only the
