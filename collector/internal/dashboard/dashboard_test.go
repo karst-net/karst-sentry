@@ -120,6 +120,52 @@ func TestBuildReportJoinsDistinctProtocolsPerDomain(t *testing.T) {
 	}
 }
 
+func TestBuildReportAssignsCategoryFromDomain(t *testing.T) {
+	now := time.Now().UTC()
+	domain := "www.github.com"
+	events := []store.VisitEvent{
+		{TS: now, Domain: &domain, RemoteIP: "140.82.114.3"},
+	}
+
+	report := buildReport(store.Device{}, events, 7)
+
+	if got := report.TopDomains[0].Category; got != "Technology" {
+		t.Errorf("expected github.com's subdomain to resolve to category Technology, got %q", got)
+	}
+}
+
+func TestBuildReportFallsBackToOtherCategoryForUnknownDomain(t *testing.T) {
+	now := time.Now().UTC()
+	domain := "some-random-site.example"
+	events := []store.VisitEvent{
+		{TS: now, Domain: &domain, RemoteIP: "203.0.113.9"},
+	}
+
+	report := buildReport(store.Device{}, events, 7)
+
+	if got := report.TopDomains[0].Category; got != "Other" {
+		t.Errorf("expected an unlisted domain to fall back to Other, got %q", got)
+	}
+}
+
+func TestBuildReportJoinsDistinctClientsPerDomainAndReportsUnknown(t *testing.T) {
+	now := time.Now().UTC()
+	domain := "example.com"
+	safari := "com.apple.Safari"
+	curl := "com.apple.curl" // placeholder value; curl itself resolves to nil in practice
+	events := []store.VisitEvent{
+		{TS: now, Domain: &domain, RemoteIP: "93.184.216.34", ClientApp: &safari},
+		{TS: now, Domain: &domain, RemoteIP: "93.184.216.34", ClientApp: &curl},
+		{TS: now, Domain: &domain, RemoteIP: "93.184.216.34", ClientApp: nil},
+	}
+
+	report := buildReport(store.Device{}, events, 7)
+
+	if got := report.TopDomains[0].Clients; got != "Unknown, com.apple.Safari, com.apple.curl" {
+		t.Errorf("expected deduplicated, sorted clients with an explicit Unknown for the nil one, got %q", got)
+	}
+}
+
 func TestApplySortOrdersDomainsByRequestedColumn(t *testing.T) {
 	zebra := "zebra.com"
 	alpha := "alpha.com"

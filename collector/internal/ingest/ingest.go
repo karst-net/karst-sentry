@@ -40,6 +40,7 @@ type eventWire struct {
 	RemoteIP   string  `json:"remote_ip"`
 	Port       int     `json:"port"`
 	Proto      string  `json:"proto"`
+	ClientApp  *string `json:"client_app"`
 	BytesIn    int64   `json:"bytes_in"`
 	BytesOut   int64   `json:"bytes_out"`
 	DurationMS int64   `json:"duration_ms"`
@@ -135,6 +136,7 @@ func decodeNDJSON(deviceID string, r io.Reader) ([]store.VisitEvent, error) {
 			RemoteIP:   w.RemoteIP,
 			Port:       w.Port,
 			Proto:      w.Proto,
+			ClientApp:  w.ClientApp,
 			BytesIn:    w.BytesIn,
 			BytesOut:   w.BytesOut,
 			DurationMS: w.DurationMS,
