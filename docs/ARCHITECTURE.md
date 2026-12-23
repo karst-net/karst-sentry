@@ -195,6 +195,43 @@ one-time DNS lookup is older than `matchWindow`, will still correctly
 report `domain: null` rather than reach for what could be a stale
 answer.
 
+## Why the collector also runs its own reverse-DNS lookups
+
+Widening `matchWindow` closed the DNS-TTL-caching gap above, but a
+separate, structurally different chunk of `domain: null` events remained
+even after that fix: real DNS queries were visibly going out on the
+device (captured in `KarstSentryDNSProxy`'s own queue) for domains the
+unresolved flows' remote IPs never matched, no matter the window --
+because those flows' own lookups never reached the device's DNS proxy
+at all. The most likely cause (2026-12-23) is DNS-over-HTTPS: some
+traffic resolves names through an encrypted resolver that bypasses the
+system resolver, so there is no DNS query for `KarstSentryDNSProxy` to
+have ever seen, on-device, for any window size to catch. No amount of
+client-side correlation tuning fixes a query the client never observed.
+
+Rather than force cleartext DNS (blocking DoH resolvers outright, which
+would affect every app on the device, not just reporting), the
+collector itself now does a best-effort reverse-DNS (PTR) lookup on
+`remote_ip` whenever an ingested event arrives with no correlated
+domain: `internal/enrich.Runner`, started once from `main`, runs on its
+own goroutine and wakes either on a periodic tick or a `Nudge()` from
+`ingest.Handler` right after a batch containing an unresolved event is
+stored. It looks up one distinct remote IP at a time (not once per
+event -- the same infrastructure IP is typically behind many), and
+records the result (or an explicit "looked up, found nothing," so a
+negative result isn't retried forever) back onto every currently-
+unresolved event sharing that IP.
+
+This is deliberately a weaker, separately-tracked signal
+(`VisitEvent.ReverseDNS`), never written into `Domain` itself: a PTR
+record frequently names a CDN or hosting provider's own infrastructure
+(e.g. an AWS `ec2-*.compute-1` hostname) rather than the site a person
+actually visited, and many anycast CDN/cloud IPs have no PTR record at
+all. Folding that into `Domain` would silently claim the same
+confidence as an on-device-observed DNS answer. The dashboard reflects
+the same distinction: a reverse-DNS-derived name is shown, but marked,
+never presented identically to a confirmed domain.
+
 ## Why the transport doesn't depend on Karst
 
 The agent does a plain HTTPS `POST` to a configured collector hostname.
@@ -249,9 +286,11 @@ service — from reaching anything the Karst control plane depends on.
   bearer token, creation time. The raw token is shown once at enrollment
   and never stored.
 - `visit_events`: one row per correlated visit — device id, timestamp,
-  domain (nullable), remote IP, port, protocol, bytes in/out, duration.
-  Indexed on `(device_id, ts)` since every query is "this device, this
-  time range."
+  domain (nullable), remote IP, port, protocol, bytes in/out, duration,
+  reverse-DNS result (nullable; see "Why the collector also runs its own
+  reverse-DNS lookups" above). Indexed on `(device_id, ts)` since every
+  query is "this device, this time range," and on `remote_ip` for rows
+  still needing a reverse-DNS lookup.
 
 ## Multi-device shape
 
