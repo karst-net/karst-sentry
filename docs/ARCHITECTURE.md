@@ -3,32 +3,42 @@
 # Architecture
 
 ```
-managed device (e.g. macOS, standard user)         collector host
-┌───────────────────────────────────────┐         ┌──────────────────────────┐
-│ DNS proxy extension (own OS process,   │         │ karst-sentry collector   │
-│ root)                                  │         │  (own network, isolated  │
-│  - every DNS query, forwarded upstream │         │   from anything else on │
-│    intact                              │         │   the host)              │
-│  - writes DNSRecord → dns-queue.jsonl ─┼─┐       │                          │
-│                                         │ │       │  - /v1/devices/{id}/    │
-│ Filter extension (own OS process, root)│ │ root-  │    events (bearer auth) │
-│  - every new flow: remote ip:port,     │ │ owned  │  - SQLite storage       │
-│    proto, byte tally in/out            │ │ dir    │  - / dashboard (basic   │
-│  - writes FlowRecord → flow-queue.jsonl┼─┤ (0755, │    auth, admin-only)   │
-│  - ReportingTimer (own background      │ │ not    └──────────────────────────┘
-│    timer): drains both queues above,   │ │ the App         ▲
-│    runs Correlator, writes VisitEvent  │ │ Group           │ HTTPS POST batch
-│    → upload-queue.jsonl, then Uploader │◄┘ container)      │
-│    drains that queue to the collector,─┼───────────────────┘
-│    mirroring each upload into a capped │
-│    reported-log.jsonl in the same dir  │
-│                                         │
-│ KarstSentryStatus.app (menu bar,       │
-│ standard user, no root)                │
-│  - submits activation requests only    │
-│  - reads (never writes) reported-log   │
-│    .jsonl for "Recent activity"        │
-└───────────────────────────────────────┘
+managed device (e.g. macOS, standard user)           collector host
+┌─────────────────────────────────────────┐         ┌──────────────────────────┐
+│ DNS proxy extension (own OS process,     │         │ karst-sentry collector   │
+│ root, System Extension)                  │         │  (own network, isolated  │
+│  - every DNS query, forwarded upstream   │         │   from anything else on │
+│    intact                                │         │   the host)              │
+│  - writes DNSRecord → dns-queue.jsonl ───┼─┐       │                          │
+│                                           │ │       │  - /v1/devices/{id}/    │
+│ Filter extension (own OS process, root,  │ │ root-  │    events (bearer auth) │
+│ System Extension)                        │ │ owned  │  - SQLite storage       │
+│  - every new flow: remote ip:port,       │ │ dir    │  - / dashboard (basic   │
+│    proto, byte tally in/out              │ │ (0755, │    auth, admin-only)   │
+│  - writes FlowRecord → flow-queue.jsonl ─┼─┤ not    └──────────────────────────┘
+│  - CorrelationTimer (own background      │ │ the App         ▲
+│    timer): drains both queues above,     │ │ Group           │ HTTPS POST,
+│    runs Correlator, writes VisitEvent    │ │ container,      │ capped batches
+│    → upload-queue.jsonl                  │◄┘ cross-process   │
+│                                           │   flock'd)        │
+│ KarstSentryReporter (own OS process,     │        │          │
+│ root, plain LaunchDaemon — not a System  │        │          │
+│ Extension, launchd-invoked every 300s)   │        │          │
+│  - drains upload-queue.jsonl──────────────┼────────┘          │
+│  - Uploader POSTs each batch to the ─────┼───────────────────┘
+│    collector, removing it from the queue│
+│    only once acknowledged, mirroring     │
+│    each into a capped reported-log.jsonl │
+│    in the same dir                       │
+│                                           │
+│ KarstSentryStatus.app (menu bar,         │
+│ standard user, no root)                  │
+│  - submits System Extension activation   │
+│    requests and registers the reporter   │
+│    LaunchDaemon (SMAppService.daemon())  │
+│  - reads (never writes) reported-log     │
+│    .jsonl for "Recent activity"          │
+└─────────────────────────────────────────┘
 ```
 
 **Why a root-owned directory, not the App Group container**: an App
@@ -40,7 +50,8 @@ tampering with its own capture history (found on real hardware,
 Support/net.karst.sentry`, created and kept at `0755` by whichever
 extension gets there first (`ensurePrivilegedDirectory()`), with each
 file inside it at `0644` (`DurableQueue`'s own `init`): writable only by
-root (the two extensions), but still world-*readable*, since
+root (the two extensions and `KarstSentryReporter`), but still
+world-*readable*, since
 `reported-log.jsonl` is deliberately something the host app -- and so
 the monitored user -- can read (see docs/THREAT-MODEL.md).
 
@@ -50,9 +61,10 @@ above -- found separately, also on real hardware (2026-12-21), enrolling
 a real test device: `containerURL(forSecurityApplicationGroupIdentifier:)`
 resolves relative to the *calling process's* own UID, so the host app
 (console user) and the two extensions (root) see two different
-directories for the same App Group identifier. Once `ReportingTimer`
-moved into a root process, a `config.json` written as the console user
--- the only way the App Group container is reachable from outside root
+directories for the same App Group identifier. Once the correlate-and-
+upload step moved into a root process, a `config.json` written as the
+console user -- the only way the App Group container is reachable from
+outside root
 -- could never be read by anything that now looks for it. Living in
 `privilegedDirectory` instead sidesteps the per-UID question entirely,
 since that path is absolute. The App Group container itself is no
@@ -61,18 +73,24 @@ is left in place (removing it would mean re-registering each bundle
 ID's capabilities and regenerating its provisioning profile) but does
 nothing currently.
 
-**Why these three queues, not one shared in-memory object**: each System
-Extension macOS activates runs as its own OS process -- there is no
-shared memory between `KarstSentryDNSProxy` and `KarstSentryFilter`. A
-file in `privilegedDirectory`, not an in-process `Correlator` instance,
-is what actually connects them. `SentryCore`'s `DurableQueue<Record>` is
-generic over exactly the three record types these processes hand off:
-`DurableQueue<DNSRecord>` (written by the DNS proxy extension),
-`DurableQueue<FlowRecord>` (written by the filter extension), and
-`DurableQueue<VisitEvent>` (written by the filter extension's own
-`ReportingTimer`, drained by `Uploader`).
+**Why these three queues, not one shared in-memory object**: each of
+`KarstSentryDNSProxy`, `KarstSentryFilter`, and now `KarstSentryReporter`
+runs as its own OS process -- there is no shared memory between any of
+them. A file in `privilegedDirectory`, not an in-process `Correlator` or
+`Uploader` instance, is what actually connects them. `SentryCore`'s
+`DurableQueue<Record>` is generic over exactly the three record types
+these processes hand off: `DurableQueue<DNSRecord>` (written by the DNS
+proxy extension), `DurableQueue<FlowRecord>` (written by the filter
+extension), and `DurableQueue<VisitEvent>` (written by the filter
+extension's own `CorrelationTimer`, drained by `KarstSentryReporter`'s
+`Uploader`). That last queue is the one case where the writer and the
+remover are in two genuinely different processes rather than just two
+different System Extensions, which is why `DurableQueue` takes a real
+cross-process (`flock(2)`) lock, not just its own in-process one -- see
+that type's own doc comment, and `appendWaitsForAnotherHolderOfTheFileLock`
+in its tests.
 
-**Why `KarstSentryFilter`, not the host app, runs `ReportingTimer`**:
+**Why `KarstSentryFilter`, not the host app, runs `CorrelationTimer`**:
 moved here from the host app's own `ReportingLoop` (now deleted) for the
 same real-hardware finding above -- a standard user could stop reporting
 entirely with one click (Quit), no admin prompt, since the host app ran
@@ -81,6 +99,46 @@ and already runs continuously while traffic flows, so it is the one
 process in this system both positioned to hold a single long-lived
 `Correlator` and *not* reachable by the account this tool is meant to
 watch, closing that gap rather than just documenting around it.
+
+**Why `KarstSentryReporter` is its own LaunchDaemon, not folded into
+`KarstSentryFilter`**: it used to be -- `KarstSentryFilter`'s own
+`ReportingTimer` ran `Uploader` directly, in-process, until
+karst-net/karst-sentry#41. Confirmed on real hardware: a Network
+Extension provider's own networking cannot reach anything off the local
+network at all, regardless of what the collector hostname resolves to
+-- a strictly stronger restriction than the VPN-routing one described
+below, and not one any entitlement or configuration can lift, since it's
+inherent to the provider sandbox itself. Uploading therefore has to run
+somewhere that isn't a Network Extension provider; `KarstSentryReporter`
+is a plain root `SMAppService.daemon()`, registered by
+`KarstSentryStatus` (the only process that both runs as admin-launched
+and isn't itself sandboxed) and re-registered unconditionally on every
+launch of the host app, not merely when first missing -- found on real
+hardware that guarding `register()` on "already `.enabled`" leaves
+`launchd`'s own cached `ProgramArguments` stale after an update, since
+that cache is only refreshed by a fresh `register()` call, never by
+`launchd` re-reading the plist on its own. Being a plain LaunchDaemon
+rather than a System Extension, `KarstSentryReporter` carries no
+NetworkExtension entitlement -- but it still needs a real Developer ID
+Application provisioning profile and a genuine (if minimal) `.app`
+bundle wrapping its executable: found on real hardware that `amfid`'s
+embedded-provisioning-profile lookup requires an actual `Contents/`
+directory to walk up to and back down into, and never finds a profile
+merely sitting on disk next to a bare executable, regardless of
+entitlements.
+
+**Why `Uploader` sends capped batches, not the whole pending queue in
+one request**: found on real hardware once uploading actually started
+working again after the above -- a backlog that had grown into six
+figures (hours of blocked uploads during the debugging above, with
+`CorrelationTimer` still appending the whole time) turned one
+all-or-nothing POST so large it got reset mid-transfer, with the request
+never even reaching the collector's own handler. The same oversized
+request then failed identically on every 300s retry: permanently stuck,
+not merely slow. `Uploader.flush()` instead drains the queue a few
+hundred events at a time, removing each batch only once the collector
+acknowledges it, so a backlog of any size makes steady forward progress
+and a mid-batch failure never has to redo already-confirmed work.
 
 ## Why correlation happens on-device
 
@@ -113,19 +171,28 @@ active on the same device, and its mesh DNS resolves that same hostname
 to an internal address, that's incidental — nothing in the agent's code
 branches on whether Karst is present.
 
-Confirmed on real hardware (2026-12-23): a Network Extension provider's
-own networking (the only thing `KarstSentryFilter`'s `Uploader` has, since
-reporting runs inside that extension, not the host app — see
-`client/README.md`'s own note on why) cannot route through *any* active
-VPN tunnel at all, including Tailscale's, regardless of what the
-collector hostname resolves to. That's a stronger version of "doesn't
-depend on Karst" than originally intended: it means this agent's traffic
-can't use *any* VPN tunnel present on the device, deliberately or not.
-The actual deployment on shannon reaches the collector over the regular
-internet instead (the home router port-forwards one port to it), and
-since that collector has no publicly-trusted TLS cert yet, the "HTTPS"
-above is aspirational for now — the real `collector_url` is plain HTTP to
-a domain `KarstSentryFilter` carries a narrow ATS exception for.
+Confirmed on real hardware (2026-12-23, back when `Uploader` still ran
+inside `KarstSentryFilter` itself): a Network Extension provider's own
+networking cannot route through *any* active VPN tunnel at all,
+including Tailscale's, regardless of what the collector hostname
+resolves to. That's a stronger version of "doesn't depend on Karst" than
+originally intended: it means this agent's traffic can't use *any* VPN
+tunnel present on the device, deliberately or not. A second, stronger
+finding followed from the first (karst-net/karst-sentry#41): a Network
+Extension provider's own networking can't reach anything *off the local
+network at all*, VPN tunnel or not — which is the real reason `Uploader`
+now runs in `KarstSentryReporter`, a plain root LaunchDaemon with none of
+a Network Extension provider's sandboxing, rather than inside
+`KarstSentryFilter` (see that section above). The actual deployment on
+shannon reaches the collector over the regular internet (the home router
+port-forwards one port to it), and since that collector has no
+publicly-trusted TLS cert yet, the "HTTPS" above is aspirational for now
+— the real `collector_url` is plain HTTP to a domain
+`KarstSentryReporter` carries a narrow ATS exception for (moved there
+from `KarstSentryFilter`'s own `Info.plist` along with `Uploader` itself,
+since ATS exceptions are evaluated per-bundle: one sitting in a bundle
+that no longer makes any network request does nothing for the bundle
+that now does).
 
 ## Why the collector doesn't share Karst's auth or network
 
