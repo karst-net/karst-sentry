@@ -21,6 +21,15 @@
   /Applications/KarstSentryStatus.app: same assumption
   NetworkExtensionConfigurator.swift already makes for the two System
   Extensions' own bundle paths.
+
+  Points inside net.karst.sentry.reporter.app's own Contents/MacOS/, not
+  straight at a bare executable sitting in LaunchDaemons/ itself:
+  found on real hardware (2026-12-23) that amfid's embedded-provisioning-
+  profile lookup needs a real bundle (a Contents/ to walk up to and back
+  down into) to find one at all: a bare executable with a profile
+  merely sitting next to it on disk was never found, "no eligible
+  provisioning profiles found" every time, regardless of entitlements.
+  See KarstSentryReporter/Info.plist's own header comment.
 -->
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
@@ -29,7 +38,7 @@
     <string>net.karst.sentry.reporter</string>
     <key>ProgramArguments</key>
     <array>
-        <string>/Applications/KarstSentryStatus.app/Contents/Library/LaunchDaemons/net.karst.sentry.reporter</string>
+        <string>/Applications/KarstSentryStatus.app/Contents/Library/LaunchDaemons/net.karst.sentry.reporter.app/Contents/MacOS/net.karst.sentry.reporter</string>
     </array>
     <key>StartInterval</key>
     <integer>300</integer>

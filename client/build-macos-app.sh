@@ -22,6 +22,7 @@
 #                                             Developer ID .provisionprofile
 #   KARST_SENTRY_PROVISION_PROFILE_DNSPROXY  same, for the DNS proxy extension
 #   KARST_SENTRY_PROVISION_PROFILE_FILTER    same, for the filter extension
+#   KARST_SENTRY_PROVISION_PROFILE_REPORTER  same, for the reporter LaunchDaemon
 #   KARST_SENTRY_NOTARY_KEY     path to the App Store Connect .p8 private key
 #   KARST_SENTRY_NOTARY_KEY_ID  its key id
 #   KARST_SENTRY_NOTARY_ISSUER  the issuer UUID
@@ -156,17 +157,22 @@ echo "==> staging net.karst.sentry.filter.systemextension"
 filter_ext="$app/Contents/Library/SystemExtensions/net.karst.sentry.filter.systemextension"
 stage_bundle "$filter_ext" KarstSentryFilter "$filter_bin" "$root/KarstSentryFilter/Info.plist"
 
-# Not a .systemextension bundle like the two above, and not staged via
-# stage_bundle: net.karst.sentry.reporter is a plain LaunchDaemon helper,
-# not a System Extension, so it has no Info.plist of its own to patch a
-# version into -- just the binary plus its launchd plist, at the exact
-# path SMAppService.daemon(plistName:) requires
-# (Contents/Library/LaunchDaemons/<label>.plist) inside this app bundle.
+# Not a .systemextension bundle like the two above, but (unlike a plain
+# LaunchDaemon helper with no bundle at all, which is what this was
+# until real hardware said otherwise -- see
+# KarstSentryReporter/Info.plist's own header comment) still staged via
+# stage_bundle as a real, minimal net.karst.sentry.reporter.app: amfid's
+# embedded-provisioning-profile lookup needs a bundle structure to find
+# one at all. Its own launchd plist sits one level up, directly in
+# LaunchDaemons/ (not inside the .app), at the exact path
+# SMAppService.daemon(plistName:) requires
+# (Contents/Library/LaunchDaemons/<label>.plist) inside the OUTER app
+# bundle -- ProgramArguments inside it points back down into this one.
 echo "==> staging net.karst.sentry.reporter"
 reporter_dir="$app/Contents/Library/LaunchDaemons"
 mkdir -p "$reporter_dir"
-cp "$reporter_bin" "$reporter_dir/net.karst.sentry.reporter"
-chmod 0755 "$reporter_dir/net.karst.sentry.reporter"
+reporter_app="$reporter_dir/net.karst.sentry.reporter.app"
+stage_bundle "$reporter_app" net.karst.sentry.reporter "$reporter_bin" "$root/KarstSentryReporter/Info.plist"
 cp "$root/KarstSentryReporter/net.karst.sentry.reporter.plist" "$reporter_dir/net.karst.sentry.reporter.plist"
 
 # ── signing ──────────────────────────────────────────────────────────────
@@ -226,23 +232,12 @@ if [ -n "$codesign_identity" ]; then
     --sign "$codesign_identity" "$filter_ext"
   codesign --verify --strict --verbose=2 "$filter_ext"
 
-  # No embed_profile call: net.karst.sentry.reporter carries none of the
-  # restricted entitlements (NetworkExtension, System-Extension-install)
-  # that need a provisioning profile to validate -- see
-  # KarstSentryReporter/Reporter.entitlements' own header comment.
-  echo "==> codesign net.karst.sentry.reporter"
-  # --identifier explicitly: with no Info.plist to derive one from (this
-  # is a bare executable, not a bundle), codesign falls back to
-  # guessing one out of whatever reverse-DNS-looking strings happen to
-  # be embedded in the binary -- found by inspecting a real signed
-  # build (2026-12-23): it picked "net.karst.sentry" (truncated, missing
-  # ".reporter") out of this binary's own os.Logger subsystem strings,
-  # not anything meant to identify it.
+  embed_profile KARST_SENTRY_PROVISION_PROFILE_REPORTER "$reporter_app" "net.karst.sentry.reporter.app"
+  echo "==> codesign net.karst.sentry.reporter.app"
   codesign_with_timestamp \
-    --identifier net.karst.sentry.reporter \
     --entitlements "$root/KarstSentryReporter/Reporter.entitlements" \
-    --sign "$codesign_identity" "$reporter_dir/net.karst.sentry.reporter"
-  codesign --verify --strict --verbose=2 "$reporter_dir/net.karst.sentry.reporter"
+    --sign "$codesign_identity" "$reporter_app"
+  codesign --verify --strict --verbose=2 "$reporter_app"
 
   embed_profile KARST_SENTRY_PROVISION_PROFILE_STATUS "$app" "KarstSentryStatus.app"
   echo "==> codesign KarstSentryStatus.app"
