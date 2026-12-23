@@ -113,6 +113,20 @@ active on the same device, and its mesh DNS resolves that same hostname
 to an internal address, that's incidental — nothing in the agent's code
 branches on whether Karst is present.
 
+Confirmed on real hardware (2026-12-23): a Network Extension provider's
+own networking (the only thing `KarstSentryFilter`'s `Uploader` has, since
+reporting runs inside that extension, not the host app — see
+`client/README.md`'s own note on why) cannot route through *any* active
+VPN tunnel at all, including Tailscale's, regardless of what the
+collector hostname resolves to. That's a stronger version of "doesn't
+depend on Karst" than originally intended: it means this agent's traffic
+can't use *any* VPN tunnel present on the device, deliberately or not.
+The actual deployment on shannon reaches the collector over the regular
+internet instead (the home router port-forwards one port to it), and
+since that collector has no publicly-trusted TLS cert yet, the "HTTPS"
+above is aspirational for now — the real `collector_url` is plain HTTP to
+a domain `KarstSentryFilter` carries a narrow ATS exception for.
+
 ## Why the collector doesn't share Karst's auth or network
 
 Where this is deployed alongside Karst's own control-plane services (same
