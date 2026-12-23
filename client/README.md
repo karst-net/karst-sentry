@@ -151,34 +151,58 @@ more informative than a summary here would be.
 
 ## What's still genuinely unverified
 
-Compiling, linking, and not crashing immediately on launch outside any
-extension host (all now confirmed, on both CI and real hardware) is
-still not the same as working. None of the following has actually
-happened yet:
+The three items that used to live in this section — whether the
+providers' runtime behavior matches what compiles, whether
+`SystemExtensionActivator`'s activation requests succeed against a real
+signed/notarized build, and whether an actual bundling/signing/packaging
+step even exists — are **all now confirmed**, not just compiled: a
+signed, notarized build (`build-macos-app.sh`) has been activating both
+System Extensions, correlating real DNS/flow records into `VisitEvent`s,
+and uploading them to the collector on a real target device for hours
+(karst-net/karst-sentry#41, #42). None of that needed an additional
+entitlement beyond what `Status.entitlements` already carried forward
+from karst#159.
 
-- Whether `DNSProxyProvider`/`FilterDataProvider`'s *runtime* behavior —
-  verdict timing, when each completion handler actually fires, whether
-  `.allow()` from `handleNewFlow` really does keep
-  `handleInboundData`/`handleOutboundData` coming the way the comment in
-  `FilterDataProvider.swift` assumes — matches what compiles. Nothing so
-  far has run a provider inside the OS's own NetworkExtension host
-  process the way real traffic would; that needs real activation, which
-  needs real signing (next item).
-- Whether `SystemExtensionActivator`'s activation requests actually
-  succeed once a signed, notarized build exists — karst's own version of
-  this file needed two additional entitlements
-  (`com.apple.developer.networking.networkextension` *on the host app*,
-  not just the extensions; `com.apple.application-identifier`/
-  `com.apple.developer.team-identifier`) before `sendProviderMessage`-style
-  IPC worked, discovered only by testing on real hardware (karst#159).
-  `KarstSentryStatus/Status.entitlements` carries the same two forward as
-  a starting assumption, not something re-verified against these two
-  particular extension types yet.
-- The actual bundling/signing/packaging step: there is no
-  `scripts/build-macos-pkg.sh` equivalent here yet to stage each `.app`/
-  system-extension bundle with its `Info.plist`/entitlements and codesign
-  it — that's the next real gap now that CI confirms these four packages
-  compile cleanly.
+What's still genuinely open:
+
+- **Off the home network.** The deployed `collector_url` depends on the
+  home router's port-forward to `shannon`. Nothing has confirmed
+  DNS-proxying, filtering, correlation, or uploading still work — or
+  fail how you'd want them to — on a network that doesn't route there
+  at all, e.g. the school network that originally motivated this
+  project, or a phone hotspot.
+- **Under the actual monitored (standard-user) account.** This is the
+  big one: every build/deploy/verification so far has gone through the
+  admin account (`adriananderson`, UID 501) over SSH — confirmed by
+  checking who's actually logged in (`who`) and that the monitored
+  standard-user account's own GUI session isn't even active right now.
+  The two System Extensions and `KarstSentryReporter` run as root
+  regardless of which GUI session is active, so DNS/flow capture,
+  correlation, and uploading don't depend on this. `KarstSentryStatus`,
+  the menu bar host app, does: it's a per-user `LaunchAgent`, and
+  nothing has actually logged into that account's own session yet to
+  confirm the icon appears there and that toggling the Network
+  Extensions off from that account
+  demands admin authentication and fails without it. That's the actual
+  test of this design's whole tamper-resistance property — see
+  "Installing under the monitored (standard-user) account" below — and
+  it hasn't been run against the real monitored account yet, only
+  inferred from how `LaunchAgent`/System Extension admin-auth gating is
+  documented to work in general.
+- **A `.pkg` installer.** Every deploy so far has been a hand-run
+  zip/scp/unzip/codesign pipeline, not something a parent could run
+  themselves without a terminal.
+
+Also worth knowing, found only once an actual MDM-managed device was the
+deploy target rather than a personal Mac: **Jamf enrollment adds a real
+prerequisite this design didn't originally account for.** A Jamf Service
+Management allow-list policy on the real target device blocked
+`KarstSentryReporter`'s `SMAppService.daemon().register()` outright until
+a narrowly-scoped additional Jamf configuration profile was pushed to
+allow-list its label specifically (see docs/ARCHITECTURE.md). Nothing in
+this design assumes Jamf, but deploying to any other Jamf-managed Mac
+should expect to need the same kind of allow-list change, not just
+signing and installing the app.
 
 ## Enrollment and config
 
