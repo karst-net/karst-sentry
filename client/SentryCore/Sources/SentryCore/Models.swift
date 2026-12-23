@@ -30,15 +30,21 @@ public struct FlowRecord: Codable, Sendable {
     public let remoteIP: String
     public let port: Int
     public let proto: String // "TCP" or "UDP"
+    /// The originating app's signing identifier (e.g. "com.apple.Safari"),
+    /// or `nil` when `FilterDataProvider` couldn't resolve one -- see its
+    /// own `sourceAppIdentifier(from:)` for why that's expected for
+    /// plain command-line tools, not just a lookup failure worth hiding.
+    public let clientApp: String?
     public let bytesIn: Int64
     public let bytesOut: Int64
     public let durationMS: Int64
 
-    public init(ts: Date, remoteIP: String, port: Int, proto: String, bytesIn: Int64, bytesOut: Int64, durationMS: Int64) {
+    public init(ts: Date, remoteIP: String, port: Int, proto: String, clientApp: String?, bytesIn: Int64, bytesOut: Int64, durationMS: Int64) {
         self.ts = ts
         self.remoteIP = remoteIP
         self.port = port
         self.proto = proto
+        self.clientApp = clientApp
         self.bytesIn = bytesIn
         self.bytesOut = bytesOut
         self.durationMS = durationMS
@@ -56,6 +62,7 @@ public struct VisitEvent: Codable, Sendable {
     public let remoteIP: String
     public let port: Int
     public let proto: String
+    public let clientApp: String?
     public let bytesIn: Int64
     public let bytesOut: Int64
     public let durationMS: Int64
@@ -66,17 +73,19 @@ public struct VisitEvent: Codable, Sendable {
         case remoteIP = "remote_ip"
         case port
         case proto
+        case clientApp = "client_app"
         case bytesIn = "bytes_in"
         case bytesOut = "bytes_out"
         case durationMS = "duration_ms"
     }
 
-    public init(ts: Int64, domain: String?, remoteIP: String, port: Int, proto: String, bytesIn: Int64, bytesOut: Int64, durationMS: Int64) {
+    public init(ts: Int64, domain: String?, remoteIP: String, port: Int, proto: String, clientApp: String?, bytesIn: Int64, bytesOut: Int64, durationMS: Int64) {
         self.ts = ts
         self.domain = domain
         self.remoteIP = remoteIP
         self.port = port
         self.proto = proto
+        self.clientApp = clientApp
         self.bytesIn = bytesIn
         self.bytesOut = bytesOut
         self.durationMS = durationMS
@@ -89,6 +98,7 @@ public struct VisitEvent: Codable, Sendable {
             remoteIP: flow.remoteIP,
             port: flow.port,
             proto: flow.proto,
+            clientApp: flow.clientApp,
             bytesIn: flow.bytesIn,
             bytesOut: flow.bytesOut,
             durationMS: flow.durationMS

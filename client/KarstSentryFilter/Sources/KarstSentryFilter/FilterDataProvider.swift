@@ -4,6 +4,7 @@
 import Foundation
 import Network
 import NetworkExtension
+import Security
 import SentryCore
 import os.log
 
@@ -48,6 +49,7 @@ final class FilterDataProvider: NEFilterDataProvider {
         let remoteIP: String
         let port: Int
         let proto: String
+        let clientApp: String?
         var bytesIn: Int64 = 0
         var bytesOut: Int64 = 0
     }
@@ -76,8 +78,12 @@ final class FilterDataProvider: NEFilterDataProvider {
         default: proto = "OTHER"
         }
 
+        let clientApp = Self.sourceAppIdentifier(from: socketFlow)
+
         lock.lock()
-        tallies[ObjectIdentifier(flow)] = FlowTally(remoteIP: "\(host)", port: Int(port.rawValue), proto: proto)
+        tallies[ObjectIdentifier(flow)] = FlowTally(
+            remoteIP: "\(host)", port: Int(port.rawValue), proto: proto, clientApp: clientApp
+        )
         flowCount += 1
         let count = flowCount
         lock.unlock()
@@ -118,6 +124,33 @@ final class FilterDataProvider: NEFilterDataProvider {
         return .allow()
     }
 
+    /// The flow's originating app, as Security.framework identifies it
+    /// from the audit token `NEFilterFlow` hands over -- the only way to
+    /// get this on macOS: `sourceAppIdentifier`/`sourceAppUniqueIdentifier`
+    /// (which would otherwise be the obvious choice) are both marked
+    /// `API_UNAVAILABLE(macos, ...)` in the real SDK, iOS-only despite
+    /// being declared right next to `sourceAppAuditToken` on the same
+    /// class. `nil` for anything the lookup can't resolve this way --
+    /// expected to include plain command-line tools like `curl`, which
+    /// have no code-signing identity in the sense this API expects --
+    /// reported as unknown rather than guessed, the same policy already
+    /// used for a flow with no matching DNS answer.
+    private static func sourceAppIdentifier(from flow: NEFilterSocketFlow) -> String? {
+        guard let auditToken = flow.sourceAppAuditToken else { return nil }
+        var guestCode: SecCode?
+        let attributes = [kSecGuestAttributeAudit: auditToken] as CFDictionary
+        guard SecCodeCopyGuestWithAttributes(nil, attributes, [], &guestCode) == errSecSuccess,
+              let guestCode else { return nil }
+        var info: CFDictionary?
+        // SecCode is a SecStaticCode at the C level (the header says so),
+        // but Swift's importer doesn't carry that over as a subtype
+        // relationship -- the force-cast is bridging that gap, not an
+        // assumption that could fail here.
+        guard SecCodeCopySigningInformation(guestCode as! SecStaticCode, SecCSFlags(rawValue: kSecCSSigningInformation), &info) == errSecSuccess,
+              let info = info as? [String: Any] else { return nil }
+        return info[kSecCodeInfoIdentifier as String] as? String
+    }
+
     private func tally(_ flow: NEFilterFlow, inboundBytes: Int = 0, outboundBytes: Int = 0) {
         lock.lock()
         defer { lock.unlock() }
@@ -145,6 +178,7 @@ final class FilterDataProvider: NEFilterDataProvider {
             remoteIP: entry.remoteIP,
             port: entry.port,
             proto: entry.proto,
+            clientApp: entry.clientApp,
             bytesIn: entry.bytesIn,
             bytesOut: entry.bytesOut,
             durationMS: Int64(Date().timeIntervalSince(entry.startedAt) * 1000)

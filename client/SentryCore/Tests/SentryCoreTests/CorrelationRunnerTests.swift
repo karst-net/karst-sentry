@@ -16,7 +16,7 @@ struct CorrelationRunnerTests {
         let now = Date()
         try dnsQueue.append(DNSRecord(ts: now, qname: "example.com", resolvedIPs: ["93.184.216.34"]))
         try flowQueue.append(FlowRecord(
-            ts: now.addingTimeInterval(1), remoteIP: "93.184.216.34", port: 443, proto: "TCP",
+            ts: now.addingTimeInterval(1), remoteIP: "93.184.216.34", port: 443, proto: "TCP", clientApp: nil,
             bytesIn: 100, bytesOut: 50, durationMS: 10
         ))
 
@@ -52,7 +52,7 @@ struct CorrelationRunnerTests {
         let batchStart = Date()
         try dnsQueue.append(DNSRecord(ts: batchStart, qname: "pixel.rubiconproject.com", resolvedIPs: ["191.215.78.2"]))
         try flowQueue.append(FlowRecord(
-            ts: batchStart.addingTimeInterval(2), remoteIP: "191.215.78.2", port: 443, proto: "TCP",
+            ts: batchStart.addingTimeInterval(2), remoteIP: "191.215.78.2", port: 443, proto: "TCP", clientApp: nil,
             bytesIn: 100, bytesOut: 50, durationMS: 10
         ))
         // Five minutes of ordinary background DNS noise, one query every

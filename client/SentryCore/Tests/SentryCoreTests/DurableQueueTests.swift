@@ -13,7 +13,7 @@ struct DurableQueueTests {
     }
 
     func sampleEvent(remoteIP: String = "93.184.216.34") -> VisitEvent {
-        VisitEvent(ts: 1_700_000_000, domain: "example.com", remoteIP: remoteIP, port: 443, proto: "TCP", bytesIn: 1, bytesOut: 1, durationMS: 1)
+        VisitEvent(ts: 1_700_000_000, domain: "example.com", remoteIP: remoteIP, port: 443, proto: "TCP", clientApp: nil, bytesIn: 1, bytesOut: 1, durationMS: 1)
     }
 
     @Test func appendAndPendingRoundTrip() throws {
@@ -51,7 +51,7 @@ struct DurableQueueTests {
         let flowQueue = DurableQueue<FlowRecord>(fileURL: dir.appendingPathComponent("flow-\(UUID().uuidString).jsonl"))
 
         try dnsQueue.append(DNSRecord(ts: Date(), qname: "example.com", resolvedIPs: ["93.184.216.34"]))
-        try flowQueue.append(FlowRecord(ts: Date(), remoteIP: "93.184.216.34", port: 443, proto: "TCP", bytesIn: 1, bytesOut: 1, durationMS: 1))
+        try flowQueue.append(FlowRecord(ts: Date(), remoteIP: "93.184.216.34", port: 443, proto: "TCP", clientApp: nil, bytesIn: 1, bytesOut: 1, durationMS: 1))
 
         #expect(try dnsQueue.pending().first?.qname == "example.com")
         #expect(try flowQueue.pending().first?.remoteIP == "93.184.216.34")
