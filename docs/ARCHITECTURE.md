@@ -156,9 +156,44 @@ single `VisitEvent`:
 This keeps the collector simple (no packet-level data ever reaches it) and
 limits what crosses the network to what a usage report actually needs.
 `domain` is `null` when a flow's destination IP doesn't match any DNS
-answer observed in the correlation window (e.g. an app that resolved the
-address earlier than the window, hardcoded an IP, or used a protocol like
-mDNS/QUIC-with-ECH that this prototype doesn't yet resolve).
+answer retained within `Correlator`'s matching window (e.g. an app that
+resolved the address long enough ago that the answer's since been
+pruned, a hardcoded IP, or a protocol like mDNS/QUIC-with-ECH that this
+prototype doesn't yet resolve).
+
+**Why the match is against a flow's own *open* time, not its close
+time**: `FlowRecord.ts` is stamped when a flow closes, since that's the
+only point its final byte tally and duration are known. Matching
+directly against `flow.ts`, as `Correlator` used to, meant the DNS
+answer behind a connection -- which happened when it *opened* -- was
+only ever within the matching window for flows that also closed almost
+immediately. Found on real hardware (2026-12-23), diagnosing a report
+that came back almost entirely bare IP addresses (~99% of ~164k
+`visit_events`): ordinary longer-lived connections (keep-alive HTTP/2,
+WebSockets, streaming -- nothing exotic) never matched, confirmed by the
+same remote IP (e.g. `1.1.1.1`) coming back domain-resolved when a flow
+to it was short (~30ms) and bare-IP when long (~75s), despite both using
+the exact same DNS answer. `Correlator.resolve` now computes
+`flow.ts - flow.durationMS` to recover the flow's actual open time and
+matches against that instead.
+
+That alone wasn't enough, though: plenty of short flows (tens of
+milliseconds) to common infrastructure IPs still came back unresolved
+even after that fix. The OS's own resolver caches a DNS answer for its
+TTL and serves many independent, short-lived connections straight from
+that cache, without `KarstSentryDNSProxy` ever seeing a fresh query for
+them -- so a short flow opened minutes after the one DNS lookup it
+actually depends on just doesn't have a nearby-enough answer to match,
+regardless of the open-vs-close-time fix. `matchWindow` (how much slack
+to allow between a DNS answer and a flow's open time) is 300s (5
+minutes) to match a common real-world DNS TTL, not a connect-latency
+figure. `Correlator` separately retains DNS history for
+`maxFlowDuration` (900s) *beyond* that matching window, so a still-open,
+long-lived flow's eventual resolution doesn't lose the answer it needs
+to pruning along the way. A flow open longer than that, or one whose
+one-time DNS lookup is older than `matchWindow`, will still correctly
+report `domain: null` rather than reach for what could be a stale
+answer.
 
 ## Why the transport doesn't depend on Karst
 
