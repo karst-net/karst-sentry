@@ -104,25 +104,32 @@ func basicAuth(user, pass string, next http.Handler) http.Handler {
 // to look up what the unresolved destination actually was.
 type domainSummary struct {
 	Domain    string
+	Category  string
 	Visits    int
 	Protocols string
+	Clients   string
 	BytesIn   int64
 	BytesOut  int64
 	FirstSeen time.Time
 	LastSeen  time.Time
 	protoSet  map[string]bool
+	clientSet map[string]bool
 }
 
-// daySummary is one row of a device's day-by-day timeline.
+// daySummary is one row of a device's day-by-day timeline. No Category
+// here: a day mixes whatever domains were visited that day, so unlike a
+// domainSummary row there's no single domain for it to describe.
 type daySummary struct {
 	Day       string
 	Visits    int
 	Protocols string
+	Clients   string
 	BytesIn   int64
 	BytesOut  int64
 	FirstSeen time.Time
 	LastSeen  time.Time
 	protoSet  map[string]bool
+	clientSet map[string]bool
 }
 
 type deviceReport struct {
@@ -180,21 +187,37 @@ func buildReport(device store.Device, events []store.VisitEvent, days int) devic
 	byDomain := map[string]*domainSummary{}
 	byDay := map[string]*daySummary{}
 
+	// clientAppLabel renders a nil ClientApp (the agent couldn't resolve
+	// one -- e.g. a plain command-line tool like curl) as its own
+	// explicit label rather than dropping it from the set silently,
+	// same policy as an unresolved domain falling back to the IP.
+	clientAppLabel := func(e store.VisitEvent) string {
+		if e.ClientApp != nil && *e.ClientApp != "" {
+			return *e.ClientApp
+		}
+		return "Unknown"
+	}
+
 	for _, e := range events {
 		domain := e.RemoteIP
 		if e.Domain != nil && *e.Domain != "" {
 			domain = *e.Domain
 		}
+		client := clientAppLabel(e)
 
 		d := byDomain[domain]
 		if d == nil {
-			d = &domainSummary{Domain: domain, FirstSeen: e.TS, LastSeen: e.TS, protoSet: map[string]bool{}}
+			d = &domainSummary{
+				Domain: domain, Category: categoryFor(domain), FirstSeen: e.TS, LastSeen: e.TS,
+				protoSet: map[string]bool{}, clientSet: map[string]bool{},
+			}
 			byDomain[domain] = d
 		}
 		d.Visits++
 		d.BytesIn += e.BytesIn
 		d.BytesOut += e.BytesOut
 		d.protoSet[e.Proto] = true
+		d.clientSet[client] = true
 		if e.TS.Before(d.FirstSeen) {
 			d.FirstSeen = e.TS
 		}
@@ -205,13 +228,14 @@ func buildReport(device store.Device, events []store.VisitEvent, days int) devic
 		day := e.TS.Format("2006-01-02")
 		dy := byDay[day]
 		if dy == nil {
-			dy = &daySummary{Day: day, FirstSeen: e.TS, LastSeen: e.TS, protoSet: map[string]bool{}}
+			dy = &daySummary{Day: day, FirstSeen: e.TS, LastSeen: e.TS, protoSet: map[string]bool{}, clientSet: map[string]bool{}}
 			byDay[day] = dy
 		}
 		dy.Visits++
 		dy.BytesIn += e.BytesIn
 		dy.BytesOut += e.BytesOut
 		dy.protoSet[e.Proto] = true
+		dy.clientSet[client] = true
 		if e.TS.Before(dy.FirstSeen) {
 			dy.FirstSeen = e.TS
 		}
@@ -222,7 +246,8 @@ func buildReport(device store.Device, events []store.VisitEvent, days int) devic
 
 	var topDomains []domainSummary
 	for _, d := range byDomain {
-		d.Protocols = joinSortedProtocols(d.protoSet)
+		d.Protocols = joinSorted(d.protoSet)
+		d.Clients = joinSorted(d.clientSet)
 		topDomains = append(topDomains, *d)
 	}
 	sort.Slice(topDomains, func(i, j int) bool {
@@ -231,7 +256,8 @@ func buildReport(device store.Device, events []store.VisitEvent, days int) devic
 
 	var timeline []daySummary
 	for _, dy := range byDay {
-		dy.Protocols = joinSortedProtocols(dy.protoSet)
+		dy.Protocols = joinSorted(dy.protoSet)
+		dy.Clients = joinSorted(dy.clientSet)
 		timeline = append(timeline, *dy)
 	}
 	sort.Slice(timeline, func(i, j int) bool { return timeline[i].Day > timeline[j].Day })
@@ -245,13 +271,17 @@ func buildReport(device store.Device, events []store.VisitEvent, days int) devic
 	}
 }
 
-func joinSortedProtocols(seen map[string]bool) string {
-	protos := make([]string, 0, len(seen))
-	for p := range seen {
-		protos = append(protos, p)
+// joinSorted renders a set (protocols seen, or client apps seen) as a
+// deduplicated, deterministically ordered display string. Shared between
+// both since the same "every distinct value, alphabetical, comma-joined"
+// shape fits either.
+func joinSorted(seen map[string]bool) string {
+	values := make([]string, 0, len(seen))
+	for v := range seen {
+		values = append(values, v)
 	}
-	sort.Strings(protos)
-	return strings.Join(protos, ", ")
+	sort.Strings(values)
+	return strings.Join(values, ", ")
 }
 
 // domainColumns and dayColumns name every sortable column, in the order
@@ -267,11 +297,13 @@ type sortColumn[T any] struct {
 
 var domainColumns = []sortColumn[domainSummary]{
 	{"domain", "Domain", func(a, b domainSummary) bool { return a.Domain < b.Domain }},
+	{"category", "Category", func(a, b domainSummary) bool { return a.Category < b.Category }},
 	{"visits", "Visits", func(a, b domainSummary) bool { return a.Visits < b.Visits }},
 	{"when", "When", func(a, b domainSummary) bool { return a.FirstSeen.Before(b.FirstSeen) }},
 	{"downloaded", "Downloaded", func(a, b domainSummary) bool { return a.BytesIn < b.BytesIn }},
 	{"uploaded", "Uploaded", func(a, b domainSummary) bool { return a.BytesOut < b.BytesOut }},
 	{"protocol", "Protocol", func(a, b domainSummary) bool { return a.Protocols < b.Protocols }},
+	{"clients", "Client", func(a, b domainSummary) bool { return a.Clients < b.Clients }},
 }
 
 var dayColumns = []sortColumn[daySummary]{
@@ -281,6 +313,7 @@ var dayColumns = []sortColumn[daySummary]{
 	{"downloaded", "Downloaded", func(a, b daySummary) bool { return a.BytesIn < b.BytesIn }},
 	{"uploaded", "Uploaded", func(a, b daySummary) bool { return a.BytesOut < b.BytesOut }},
 	{"protocol", "Protocol", func(a, b daySummary) bool { return a.Protocols < b.Protocols }},
+	{"clients", "Client", func(a, b daySummary) bool { return a.Clients < b.Clients }},
 }
 
 // dateTimeLocalLayout matches the value an HTML `<input type=
@@ -375,7 +408,7 @@ func sortRows[T any](rows []T, columns []sortColumn[T], key, dir string, fallbac
 		// Every column here reads most-naturally-first in descending
 		// order on a first click (most visits, most bytes, latest
 		// date/time) except the two purely alphabetic ones.
-		if key == "domain" || key == "day" || key == "protocol" {
+		if key == "domain" || key == "day" || key == "protocol" || key == "category" || key == "clients" {
 			dir = "asc"
 		} else {
 			dir = "desc"
@@ -404,7 +437,7 @@ func buildHeaders[T any](
 			} else {
 				dir = "asc"
 			}
-		} else if c.key == "domain" || c.key == "day" || c.key == "protocol" {
+		} else if c.key == "domain" || c.key == "day" || c.key == "protocol" || c.key == "category" || c.key == "clients" {
 			dir = "asc"
 		}
 
@@ -585,9 +618,9 @@ var deviceTemplate = template.Must(template.New("device").Funcs(funcs).Parse(`
 <thead><tr>{{range .DomainHeaders}}<th><a href="{{.Href}}">{{.Label}}</a>{{if .Indicator}} {{.Indicator}}{{end}}</th>{{end}}</tr></thead>
 <tbody>
 {{range .TopDomains}}
-<tr><td>{{.Domain}}</td><td>{{.Visits}}</td><td>{{span .FirstSeen .LastSeen "2006-01-02 15:04"}}</td><td>{{bytes .BytesIn}}</td><td>{{bytes .BytesOut}}</td><td>{{.Protocols}}</td></tr>
+<tr><td>{{.Domain}}</td><td>{{.Category}}</td><td>{{.Visits}}</td><td>{{span .FirstSeen .LastSeen "2006-01-02 15:04"}}</td><td>{{bytes .BytesIn}}</td><td>{{bytes .BytesOut}}</td><td>{{.Protocols}}</td><td>{{.Clients}}</td></tr>
 {{else}}
-<tr><td colspan="6" class="empty">No activity in this window.</td></tr>
+<tr><td colspan="8" class="empty">No activity in this window.</td></tr>
 {{end}}
 </tbody>
 </table>
@@ -599,9 +632,9 @@ var deviceTemplate = template.Must(template.New("device").Funcs(funcs).Parse(`
 <thead><tr>{{range .DayHeaders}}<th><a href="{{.Href}}">{{.Label}}</a>{{if .Indicator}} {{.Indicator}}{{end}}</th>{{end}}</tr></thead>
 <tbody>
 {{range .Timeline}}
-<tr><td>{{.Day}}</td><td>{{.Visits}}</td><td>{{span .FirstSeen .LastSeen "15:04"}}</td><td>{{bytes .BytesIn}}</td><td>{{bytes .BytesOut}}</td><td>{{.Protocols}}</td></tr>
+<tr><td>{{.Day}}</td><td>{{.Visits}}</td><td>{{span .FirstSeen .LastSeen "15:04"}}</td><td>{{bytes .BytesIn}}</td><td>{{bytes .BytesOut}}</td><td>{{.Protocols}}</td><td>{{.Clients}}</td></tr>
 {{else}}
-<tr><td colspan="6" class="empty">No activity in this window.</td></tr>
+<tr><td colspan="7" class="empty">No activity in this window.</td></tr>
 {{end}}
 </tbody>
 </table>

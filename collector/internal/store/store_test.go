@@ -107,6 +107,63 @@ func TestInsertAndQueryEvents(t *testing.T) {
 	}
 }
 
+func TestInsertAndQueryEventsRoundTripsClientApp(t *testing.T) {
+	s := openTestStore(t)
+
+	id, _, err := s.CreateDevice("test device")
+	if err != nil {
+		t.Fatalf("CreateDevice: %v", err)
+	}
+
+	now := time.Now().UTC().Truncate(time.Second)
+	safari := "com.apple.Safari"
+	if err := s.InsertEvents([]VisitEvent{
+		{DeviceID: id, TS: now, RemoteIP: "1.1.1.1", Port: 443, Proto: "TCP", ClientApp: &safari},
+		{DeviceID: id, TS: now, RemoteIP: "2.2.2.2", Port: 443, Proto: "TCP", ClientApp: nil},
+	}); err != nil {
+		t.Fatalf("InsertEvents: %v", err)
+	}
+
+	got, err := s.QueryEvents(id, now.Add(-time.Hour), now.Add(time.Hour))
+	if err != nil {
+		t.Fatalf("QueryEvents: %v", err)
+	}
+	if len(got) != 2 {
+		t.Fatalf("expected 2 events, got %d", len(got))
+	}
+	byIP := map[string]*string{}
+	for _, e := range got {
+		byIP[e.RemoteIP] = e.ClientApp
+	}
+	if byIP["1.1.1.1"] == nil || *byIP["1.1.1.1"] != "com.apple.Safari" {
+		t.Errorf("expected client_app %q round-tripped, got %+v", safari, byIP["1.1.1.1"])
+	}
+	if byIP["2.2.2.2"] != nil {
+		t.Errorf("expected a nil client_app to stay nil, got %+v", byIP["2.2.2.2"])
+	}
+}
+
+func TestOpenToleratesClientAppColumnAlreadyPresent(t *testing.T) {
+	// A fresh database already has client_app from the schema's own
+	// CREATE TABLE, so reopening it exercises the exact case migrations
+	// exists for: the ALTER TABLE in Open running against a database
+	// that already has the column, which must not fail every subsequent
+	// startup once it's been applied (or, on a brand new database, once
+	// the column was already created the normal way).
+	path := filepath.Join(t.TempDir(), "test.db")
+	s1, err := Open(path)
+	if err != nil {
+		t.Fatalf("first Open: %v", err)
+	}
+	s1.Close()
+
+	s2, err := Open(path)
+	if err != nil {
+		t.Fatalf("second Open should tolerate an already-present client_app column, got: %v", err)
+	}
+	s2.Close()
+}
+
 func TestDeleteEventsRemovesOnlyThatDevice(t *testing.T) {
 	s := openTestStore(t)
 

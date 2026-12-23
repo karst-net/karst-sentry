@@ -12,6 +12,7 @@ import (
 	"database/sql"
 	"encoding/hex"
 	"fmt"
+	"strings"
 	"time"
 
 	_ "modernc.org/sqlite"
@@ -33,6 +34,7 @@ CREATE TABLE IF NOT EXISTS visit_events (
 	remote_ip   TEXT NOT NULL,
 	port        INTEGER NOT NULL,
 	proto       TEXT NOT NULL,
+	client_app  TEXT,
 	bytes_in    INTEGER NOT NULL,
 	bytes_out   INTEGER NOT NULL,
 	duration_ms INTEGER NOT NULL
@@ -40,6 +42,23 @@ CREATE TABLE IF NOT EXISTS visit_events (
 
 CREATE INDEX IF NOT EXISTS visit_events_device_ts ON visit_events(device_id, ts);
 `
+
+// migrations runs against a database that may already have the
+// visit_events table from before client_app existed -- CREATE TABLE IF
+// NOT EXISTS above never alters an existing table, so a column added
+// after the fact needs its own ALTER TABLE here. Run after schema, and
+// tolerant of already having been applied (sqlite's own wording for
+// that, checked by substring since the driver doesn't expose a typed
+// error for it), so this stays a no-op on every later startup.
+func migrations(db *sql.DB) error {
+	if _, err := db.Exec(`ALTER TABLE visit_events ADD COLUMN client_app TEXT`); err != nil {
+		if strings.Contains(err.Error(), "duplicate column name") {
+			return nil
+		}
+		return fmt.Errorf("add client_app column: %w", err)
+	}
+	return nil
+}
 
 // Store is a handle on the collector's SQLite database.
 type Store struct {
@@ -60,6 +79,10 @@ func Open(path string) (*Store, error) {
 	if _, err := db.Exec(schema); err != nil {
 		db.Close()
 		return nil, fmt.Errorf("apply schema: %w", err)
+	}
+	if err := migrations(db); err != nil {
+		db.Close()
+		return nil, fmt.Errorf("apply migrations: %w", err)
 	}
 	return &Store{db: db}, nil
 }
@@ -168,6 +191,7 @@ type VisitEvent struct {
 	RemoteIP   string
 	Port       int
 	Proto      string
+	ClientApp  *string // nil when the agent couldn't resolve an originating app
 	BytesIn    int64
 	BytesOut   int64
 	DurationMS int64
@@ -186,8 +210,8 @@ func (s *Store) InsertEvents(events []VisitEvent) error {
 
 	stmt, err := tx.Prepare(`
 		INSERT INTO visit_events
-			(device_id, ts, domain, remote_ip, port, proto, bytes_in, bytes_out, duration_ms)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+			(device_id, ts, domain, remote_ip, port, proto, client_app, bytes_in, bytes_out, duration_ms)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 	`)
 	if err != nil {
 		return fmt.Errorf("prepare insert: %w", err)
@@ -196,7 +220,7 @@ func (s *Store) InsertEvents(events []VisitEvent) error {
 
 	for _, e := range events {
 		if _, err := stmt.Exec(
-			e.DeviceID, e.TS.Unix(), e.Domain, e.RemoteIP, e.Port, e.Proto,
+			e.DeviceID, e.TS.Unix(), e.Domain, e.RemoteIP, e.Port, e.Proto, e.ClientApp,
 			e.BytesIn, e.BytesOut, e.DurationMS,
 		); err != nil {
 			return fmt.Errorf("insert event: %w", err)
@@ -209,7 +233,7 @@ func (s *Store) InsertEvents(events []VisitEvent) error {
 // first.
 func (s *Store) QueryEvents(deviceID string, since, until time.Time) ([]VisitEvent, error) {
 	rows, err := s.db.Query(`
-		SELECT device_id, ts, domain, remote_ip, port, proto, bytes_in, bytes_out, duration_ms
+		SELECT device_id, ts, domain, remote_ip, port, proto, client_app, bytes_in, bytes_out, duration_ms
 		FROM visit_events
 		WHERE device_id = ? AND ts >= ? AND ts < ?
 		ORDER BY ts DESC
@@ -224,7 +248,7 @@ func (s *Store) QueryEvents(deviceID string, since, until time.Time) ([]VisitEve
 		var e VisitEvent
 		var ts int64
 		if err := rows.Scan(
-			&e.DeviceID, &ts, &e.Domain, &e.RemoteIP, &e.Port, &e.Proto,
+			&e.DeviceID, &ts, &e.Domain, &e.RemoteIP, &e.Port, &e.Proto, &e.ClientApp,
 			&e.BytesIn, &e.BytesOut, &e.DurationMS,
 		); err != nil {
 			return nil, fmt.Errorf("scan event: %w", err)
