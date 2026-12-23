@@ -34,6 +34,28 @@
     <string>Copyright the karst-sentry contributors. MIT OR Apache-2.0.</string>
     <key>NSSystemExtensionUsageDescription</key>
     <string>karst-sentry uses a system extension to observe network flows (remote address, protocol, byte counts) for its network-activity report.</string>
+    <key>NSAppTransportSecurity</key>
+    <dict>
+        <key>NSExceptionDomains</key>
+        <dict>
+            <!-- ATS's automatic "local network" exemption only covers
+                 RFC1918 ranges and loopback, not Tailscale's
+                 100.64.0.0/10 CGNAT space: confirmed on real hardware
+                 (2026-12-23) by the collector_url's own literal
+                 Tailscale IP failing ATS the same as its hostname. The
+                 collector has no publicly-trusted TLS cert (this
+                 tailnet's HTTPS-certificate feature isn't enabled), so
+                 this exception is scoped to just this one tailnet
+                 domain rather than reaching for NSAllowsArbitraryLoads. -->
+            <key>sparrow-wyvern.ts.net</key>
+            <dict>
+                <key>NSIncludesSubdomains</key>
+                <true/>
+                <key>NSExceptionAllowsInsecureHTTPLoads</key>
+                <true/>
+            </dict>
+        </dict>
+    </dict>
     <key>NSExtension</key>
     <dict>
         <key>NSExtensionPointIdentifier</key>
