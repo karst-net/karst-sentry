@@ -136,6 +136,30 @@ final class FilterDataProvider: NEFilterDataProvider {
         return .allow()
     }
 
+    /// karst-net/karst-sentry#35: on real hardware, `handleInboundData`/
+    /// `handleOutboundData`/their `*Complete` counterparts above
+    /// eventually stop being delivered at all (confirmed via the
+    /// heartbeat above staying live while `flow-queue.jsonl` goes
+    /// quiet), while the framework keeps calling this method -- renamed
+    /// by the Swift overlay from its Objective-C selector `handleReport:`,
+    /// which is why grepping this file for that selector name finds
+    /// nothing and why a first attempt to override `handleReport`
+    /// outright fails to compile ("has been renamed to 'handle(_:)'").
+    /// `.flowClosed` carries the same `remoteIP`/port/proto this provider
+    /// already tracked from `handleNewFlow`, plus authoritative final
+    /// byte counts straight from the OS (`bytesInboundCount`/
+    /// `bytesOutboundCount`) -- better than this provider's own
+    /// `tally(_:)`, which depends on the same data callbacks that are
+    /// the problem here. `finish(_:bytesIn:bytesOut:)`'s existing
+    /// double-emit guard (removing the tally on first call, finding
+    /// nothing on a second) makes it safe to call from both this and the
+    /// legacy path without double-counting a flow that both happen to
+    /// fire for.
+    override func handle(_ report: NEFilterReport) {
+        guard report.event == .flowClosed, let flow = report.flow else { return }
+        finish(flow, bytesIn: Int64(report.bytesInboundCount), bytesOut: Int64(report.bytesOutboundCount))
+    }
+
     private func tally(_ flow: NEFilterFlow, inboundBytes: Int = 0, outboundBytes: Int = 0) {
         lock.lock()
         defer { lock.unlock() }
@@ -149,7 +173,12 @@ final class FilterDataProvider: NEFilterDataProvider {
     /// completes, then forgets it -- a flow that completes both
     /// directions calls this twice; the second call finds nothing left
     /// to emit, which is the intended guard against double-counting.
-    private func finish(_ flow: NEFilterFlow) {
+    /// `bytesIn`/`bytesOut`, when given, override this provider's own
+    /// running tally with the OS's authoritative counts from a
+    /// `NEFilterReport` (see `handle(_:)` above) -- `tally(_:)`'s counts
+    /// are kept as the fallback for whichever completion path fires
+    /// first when `handle(_:)`'s report doesn't arrive.
+    private func finish(_ flow: NEFilterFlow, bytesIn: Int64? = nil, bytesOut: Int64? = nil) {
         lock.lock()
         let key = ObjectIdentifier(flow)
         guard let entry = tallies.removeValue(forKey: key) else {
@@ -164,8 +193,8 @@ final class FilterDataProvider: NEFilterDataProvider {
             port: entry.port,
             proto: entry.proto,
             clientApp: entry.clientApp,
-            bytesIn: entry.bytesIn,
-            bytesOut: entry.bytesOut,
+            bytesIn: bytesIn ?? entry.bytesIn,
+            bytesOut: bytesOut ?? entry.bytesOut,
             durationMS: Int64(Date().timeIntervalSince(entry.startedAt) * 1000)
         )
         try? flowQueue?.append(record)
