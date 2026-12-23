@@ -142,20 +142,46 @@ final class DNSProxyProvider: NEDNSProxyProvider {
     /// answering *any* new query system-wide -- `systemextensionsctl`
     /// still showed it `[activated enabled]`, 0% CPU (a hang, not a
     /// crash or a busy loop), and only killing the process (which the
-    /// OS then respawned fresh) recovered it. `pmset -g log` showed zero
-    /// sleep/wakes across the affected uptime, ruling out a path change
-    /// from sleep. The likely cause: `pumpUpstreamResponses` only ever
-    /// re-arms itself from inside `receiveMessage`'s own completion, so
-    /// the receive loop depends entirely on that completion firing
-    /// again -- but UDP has no connection to actually fail: if the
-    /// upstream resolver (or the path to it) goes quietly unreachable,
-    /// `NWConnection` can stay `.ready` indefinitely with nothing to
-    /// report, since there is no handshake or ACK for it to notice is
-    /// missing. `receiveMessage`'s completion then simply never fires
-    /// again, and nothing here was watching for that -- a leaked,
-    /// permanently-pending receive, not a retry loop, which is exactly
-    /// why it costs 0% CPU while broken.
-    private static let deadConnectionTimeout: TimeInterval = 20
+    /// OS then respawned fresh) recovered it. The likely cause:
+    /// `pumpUpstreamResponses` only ever re-arms itself from inside
+    /// `receiveMessage`'s own completion, so the receive loop depends
+    /// entirely on that completion firing again -- but UDP has no
+    /// connection to actually fail: if the upstream resolver (or the
+    /// path to it) goes quietly unreachable, `NWConnection` can stay
+    /// `.ready` indefinitely with nothing to report, since there is no
+    /// handshake or ACK for it to notice is missing. `receiveMessage`'s
+    /// completion then simply never fires again, and nothing here was
+    /// watching for that -- a leaked, permanently-pending receive, not
+    /// a retry loop, which is exactly why it costs 0% CPU while broken.
+    ///
+    /// Root cause confirmed 2026-12-23, once the watchdog's own
+    /// replacement decisions were logged (karst-sentry#28): every
+    /// single firing was against `fd7a:115c:a1e0::53` or
+    /// `100.100.100.100` -- Tailscale's own local MagicDNS listener, not
+    /// any real external resolver -- and every one lined up, to the
+    /// second, with a `LinkChange: major, rebinding ...
+    /// rebind-reason=[time-jumped(...)]` in `tailscaled`'s own log.
+    /// `pmset -g log` confirmed the actual trigger: ordinary macOS
+    /// "Maintenance Sleep" -- a brief sleep/wake cycle the OS does on
+    /// its own every 10-25 minutes even with the lid open and the
+    /// machine plugged in, nothing to do with the user's own activity
+    /// (so an earlier check here, before this was understood, that
+    /// found no *sleep/wake in one narrower window* ruled out the wrong
+    /// thing: it just hadn't looked at a window with one of these in
+    /// it). Each one makes Tailscale's magicsock treat the apparent
+    /// clock jump as a possible network change and rebind, which
+    /// transiently takes its local resolver down from this proxy's
+    /// point of view. 20s was chosen with no real data behind it, before
+    /// any of this was known; lowered to 5s now that it's clear what's
+    /// actually being waited out -- a *local* resolver either answers
+    /// in milliseconds or it's genuinely down, so there's nothing to
+    /// gain by waiting the other 15s before saying so. This also likely
+    /// explains #23 itself, not just the "times out, then works" reports
+    /// made against this build's own logging: before this watchdog
+    /// existed at all, one of these same rebinds landing on a connection
+    /// with no detection behind it would have looked exactly like that
+    /// issue's permanent, 0%-CPU hang.
+    private static let deadConnectionTimeout: TimeInterval = 5
 
     override func startProxy(options: [String: Any]?, completionHandler: @escaping (Error?) -> Void) {
         SharedStorage.ensurePrivilegedDirectory()
