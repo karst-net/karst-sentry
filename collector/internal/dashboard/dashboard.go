@@ -69,11 +69,23 @@ func Handler(s *store.Store, adminUser, adminPass string) http.Handler {
 			return
 		}
 
+		filters := parseFilters(r.URL.Query())
+		hiddenNoise := countNoise(events)
+		options := clientOptions(events)
+		filtered := applyFilters(events, filters)
+
 		days := int(until.Sub(since).Hours()/24) + 1
-		report := buildReport(device, events, days)
+		report := buildReport(device, filtered, days)
 		report.RangeStart = sinceStr
 		report.RangeEnd = untilStr
 		report.FilterHidden = sortHiddenFields(r.URL.Query())
+		report.ShowNoise = filters.ShowNoise
+		report.HiddenNoiseCount = hiddenNoise
+		report.ProtoTCP = !filters.protoFiltered || filters.protocols["TCP"]
+		report.ProtoUDP = !filters.protoFiltered || filters.protocols["UDP"]
+		report.ProtoOther = !filters.protoFiltered || filters.protocols["OTHER"]
+		report.Client = filters.Client
+		report.ClientOptions = options
 		applySort(r.URL.Query(), &report)
 		if err := deviceTemplate.Execute(w, report); err != nil {
 			http.Error(w, "render error", http.StatusInternalServerError)
@@ -152,6 +164,16 @@ type deviceReport struct {
 	// plain GET) doesn't silently drop whatever column sort was already
 	// selected.
 	FilterHidden []hiddenField
+	// Filter UI state -- set outside buildReport, since (like the date
+	// range) it depends on the request's query params and the
+	// unfiltered event set, not just the events that survived filtering.
+	ShowNoise        bool
+	HiddenNoiseCount int
+	ProtoTCP         bool
+	ProtoUDP         bool
+	ProtoOther       bool
+	Client           string
+	ClientOptions    []string
 }
 
 // hiddenField is one <input type=hidden> carried through the date-range
@@ -186,17 +208,6 @@ type sortHeader struct {
 func buildReport(device store.Device, events []store.VisitEvent, days int) deviceReport {
 	byDomain := map[string]*domainSummary{}
 	byDay := map[string]*daySummary{}
-
-	// clientAppLabel renders a nil ClientApp (the agent couldn't resolve
-	// one -- e.g. a plain command-line tool like curl) as its own
-	// explicit label rather than dropping it from the set silently,
-	// same policy as an unresolved domain falling back to the IP.
-	clientAppLabel := func(e store.VisitEvent) string {
-		if e.ClientApp != nil && *e.ClientApp != "" {
-			return *e.ClientApp
-		}
-		return "Unknown"
-	}
 
 	for _, e := range events {
 		domain := e.RemoteIP
@@ -450,12 +461,7 @@ func buildHeaders[T any](
 		if other := q.Get(otherDirKey); other != "" {
 			v.Set(otherDirKey, other)
 		}
-		if start := q.Get("start"); start != "" {
-			v.Set("start", start)
-		}
-		if end := q.Get("end"); end != "" {
-			v.Set("end", end)
-		}
+		carryFilterParams(q, v)
 		headers = append(headers, sortHeader{Label: c.label, Href: "?" + v.Encode(), Indicator: indicator})
 	}
 	return headers
@@ -531,6 +537,12 @@ const style = `<style>
   .empty { color: var(--muted); text-align: center; padding: 1.5rem; }
   .filter { display: flex; gap: .75rem; align-items: flex-end; flex-wrap: wrap; margin-bottom: 1rem; }
   .filter label { display: flex; flex-direction: column; gap: .25rem; font-size: .8rem; color: var(--muted); }
+  .filter label.inline { flex-direction: row; align-items: center; gap: .35rem; white-space: nowrap; }
+  .filter .checks { display: flex; flex-direction: row; gap: .6rem; }
+  .filter select {
+    padding: .5rem .6rem; border-radius: 8px; border: 1px solid var(--border);
+    background: var(--panel); color: var(--text); font: inherit;
+  }
   .pill {
     display: inline-block; padding: .1rem .5rem; border-radius: 999px;
     background: var(--accent-soft); color: var(--accent); font-size: .8rem;
@@ -608,6 +620,24 @@ var deviceTemplate = template.Must(template.New("device").Funcs(funcs).Parse(`
 <form class="filter" method="GET" action="/devices/{{.Device.ID}}">
   <label>From <input type="datetime-local" name="start" value="{{.RangeStart}}" required></label>
   <label>To <input type="datetime-local" name="end" value="{{.RangeEnd}}" required></label>
+  <label>Protocol
+    <span class="checks">
+      <label class="inline"><input type="checkbox" name="proto" value="TCP" {{if .ProtoTCP}}checked{{end}}> TCP</label>
+      <label class="inline"><input type="checkbox" name="proto" value="UDP" {{if .ProtoUDP}}checked{{end}}> UDP</label>
+      <label class="inline"><input type="checkbox" name="proto" value="OTHER" {{if .ProtoOther}}checked{{end}}> Other</label>
+    </span>
+  </label>
+  <input type="hidden" name="proto_filter" value="1">
+  <label>Client
+    <select name="client">
+      <option value="">All</option>
+      {{range .ClientOptions}}<option value="{{.}}" {{if eq $.Client .}}selected{{end}}>{{.}}</option>{{end}}
+    </select>
+  </label>
+  <label class="inline" title="Gateway/router discovery and multicast-group-join probes the OS generates on its own -- zero bytes, to a local network address, never something the device's user actually did.">
+    <input type="checkbox" name="noise" value="show" {{if .ShowNoise}}checked{{end}}>
+    Show gateway/multicast noise{{if gt .HiddenNoiseCount 0}} ({{.HiddenNoiseCount}} hidden){{end}}
+  </label>
   {{range .FilterHidden}}<input type="hidden" name="{{.Name}}" value="{{.Value}}">{{end}}
   <button type="submit">Apply</button>
 </form>

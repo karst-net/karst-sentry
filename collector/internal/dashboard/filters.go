@@ -1,0 +1,181 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Copyright the karst-sentry contributors.
+
+package dashboard
+
+import (
+	"net"
+	"net/url"
+	"sort"
+
+	"github.com/karst-net/karst-sentry/collector/internal/store"
+)
+
+// noiseNets are destination ranges where the OS, not a person, is the
+// one generating traffic: gateway/router discovery (a connected UDP
+// socket used purely to ask the kernel "what interface would reach
+// this," never sending a packet), multicast group joins, and the
+// unspecified address. Deliberately not 100.64.0.0/10 (RFC 6598 shared
+// address space, the range Tailscale's MagicDNS resolver
+// 100.100.100.100 lives in) or fc00::/7 generally (ULA, the range
+// Tailscale's own fd7a:115c:a1e0::/48 falls in) -- both stay visible on
+// purpose, since they're real third-party traffic this project has
+// already found meaningful to look at (karst-net/karst-sentry#29).
+var noiseNets = mustParseCIDRs(
+	"10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", // IPv4 private LAN, where a home gateway lives
+	"169.254.0.0/16", // IPv4 link-local
+	"224.0.0.0/4",    // IPv4 multicast
+	"0.0.0.0/32",     // IPv4 unspecified
+	"fe80::/10",      // IPv6 link-local
+	"ff00::/8",       // IPv6 multicast
+	"::/128",         // IPv6 unspecified
+)
+
+func mustParseCIDRs(cidrs ...string) []*net.IPNet {
+	nets := make([]*net.IPNet, 0, len(cidrs))
+	for _, c := range cidrs {
+		_, n, err := net.ParseCIDR(c)
+		if err != nil {
+			panic("dashboard: bad noise CIDR " + c + ": " + err.Error())
+		}
+		nets = append(nets, n)
+	}
+	return nets
+}
+
+func isNoiseIP(ip string) bool {
+	parsed := net.ParseIP(ip)
+	if parsed == nil {
+		return false
+	}
+	for _, n := range noiseNets {
+		if n.Contains(parsed) {
+			return true
+		}
+	}
+	return false
+}
+
+// isNoiseEvent reports whether e is almost certainly an OS-level
+// probe or multicast join rather than something the device's user
+// actually did: a flow that carried zero bytes in *and* out, to a
+// gateway/link-local/multicast/unspecified address. Zero bytes alone
+// isn't enough on its own -- a failed connection to a real remote
+// service (seen in practice against an ad-tracking domain) is zero
+// bytes too, but to an address nothing in noiseNets would match, so it
+// stays visible; this only catches the combination.
+func isNoiseEvent(e store.VisitEvent) bool {
+	return e.BytesIn == 0 && e.BytesOut == 0 && isNoiseIP(e.RemoteIP)
+}
+
+// clientAppLabel renders a nil ClientApp (the agent couldn't resolve
+// one -- e.g. a plain command-line tool like curl) as its own explicit
+// label rather than dropping it from a set silently, same policy as an
+// unresolved domain falling back to its IP.
+func clientAppLabel(e store.VisitEvent) string {
+	if e.ClientApp != nil && *e.ClientApp != "" {
+		return *e.ClientApp
+	}
+	return "Unknown"
+}
+
+// reportFilters is one request's filter selections: which of the three
+// possible protocols to include, which single client app to narrow to
+// (empty means every client), and whether to include noise rows that
+// are hidden by default. Carried through both the filter form's own
+// controls (which submit it) and every sort-column link (via
+// carryFilterParams, so clicking a header never silently resets it).
+type reportFilters struct {
+	ShowNoise bool
+	// protoFiltered distinguishes "the filter form was never submitted,
+	// so show every protocol" from "it was submitted with every
+	// protocol checkbox unchecked, so show none" -- both would
+	// otherwise look identical (no proto values present in the query).
+	protoFiltered bool
+	protocols     map[string]bool
+	Client        string
+}
+
+func parseFilters(q url.Values) reportFilters {
+	f := reportFilters{
+		ShowNoise:     q.Get("noise") == "show",
+		protoFiltered: q.Get("proto_filter") == "1",
+		protocols:     map[string]bool{},
+		Client:        q.Get("client"),
+	}
+	for _, p := range q["proto"] {
+		f.protocols[p] = true
+	}
+	return f
+}
+
+func (f reportFilters) keep(e store.VisitEvent) bool {
+	if !f.ShowNoise && isNoiseEvent(e) {
+		return false
+	}
+	if f.protoFiltered && !f.protocols[e.Proto] {
+		return false
+	}
+	if f.Client != "" && clientAppLabel(e) != f.Client {
+		return false
+	}
+	return true
+}
+
+// applyFilters returns only the events f.keep allows through.
+func applyFilters(events []store.VisitEvent, f reportFilters) []store.VisitEvent {
+	kept := make([]store.VisitEvent, 0, len(events))
+	for _, e := range events {
+		if f.keep(e) {
+			kept = append(kept, e)
+		}
+	}
+	return kept
+}
+
+// countNoise reports how many of events isNoiseEvent would exclude,
+// regardless of whether ShowNoise is currently on -- so the toggle can
+// say how many rows it's hiding (or would reveal) without the caller
+// needing to filter twice.
+func countNoise(events []store.VisitEvent) int {
+	n := 0
+	for _, e := range events {
+		if isNoiseEvent(e) {
+			n++
+		}
+	}
+	return n
+}
+
+// clientOptions returns every distinct client label present in events,
+// sorted, for the filter dropdown. Computed from the full date-range
+// window regardless of which filters are currently active, so picking
+// one filter never changes what the Client dropdown offers to pick
+// from next.
+func clientOptions(events []store.VisitEvent) []string {
+	seen := map[string]bool{}
+	for _, e := range events {
+		seen[clientAppLabel(e)] = true
+	}
+	options := make([]string, 0, len(seen))
+	for c := range seen {
+		options = append(options, c)
+	}
+	sort.Strings(options)
+	return options
+}
+
+// carryFilterParams copies every active report-filter query param from
+// q into dst, so a link that changes one thing about the report (so
+// far, always which column it's sorted by) never silently resets
+// another -- the date range, or any of these.
+func carryFilterParams(q url.Values, dst url.Values) {
+	for _, name := range []string{"start", "end", "noise", "proto_filter", "client"} {
+		if v := q.Get(name); v != "" {
+			dst.Set(name, v)
+		}
+	}
+	if protos := q["proto"]; len(protos) > 0 {
+		dst["proto"] = protos
+	}
+}
