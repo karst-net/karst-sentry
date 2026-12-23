@@ -4,7 +4,6 @@
 import Foundation
 import Network
 import NetworkExtension
-import Security
 import SentryCore
 import os.log
 
@@ -78,7 +77,20 @@ final class FilterDataProvider: NEFilterDataProvider {
         default: proto = "OTHER"
         }
 
-        let clientApp = Self.sourceAppIdentifier(from: socketFlow)
+        // Disabled (karst-net/karst-sentry#33): calling
+        // sourceAppIdentifier synchronously here, resolving every flow's
+        // signing identity via Security.framework before returning a
+        // verdict, correlates exactly with handleInboundDataComplete/
+        // handleOutboundDataComplete going silent within ~2 minutes of
+        // the build that added it -- handleNewFlow itself kept firing
+        // (confirmed via the heartbeat above), but no flow ever finished
+        // again, so nothing reached the upload queue. Root cause
+        // (NetworkExtension's completion delivery reacting badly to a
+        // per-flow synchronous XPC round-trip in handleNewFlow, or
+        // something else entirely) isn't nailed down yet -- this just
+        // stops the bleeding by not making the call, matching the
+        // known-good behavior from before that change.
+        let clientApp: String? = nil
 
         lock.lock()
         tallies[ObjectIdentifier(flow)] = FlowTally(
@@ -122,33 +134,6 @@ final class FilterDataProvider: NEFilterDataProvider {
     override func handleOutboundDataComplete(for flow: NEFilterFlow) -> NEFilterDataVerdict {
         finish(flow)
         return .allow()
-    }
-
-    /// The flow's originating app, as Security.framework identifies it
-    /// from the audit token `NEFilterFlow` hands over -- the only way to
-    /// get this on macOS: `sourceAppIdentifier`/`sourceAppUniqueIdentifier`
-    /// (which would otherwise be the obvious choice) are both marked
-    /// `API_UNAVAILABLE(macos, ...)` in the real SDK, iOS-only despite
-    /// being declared right next to `sourceAppAuditToken` on the same
-    /// class. `nil` for anything the lookup can't resolve this way --
-    /// expected to include plain command-line tools like `curl`, which
-    /// have no code-signing identity in the sense this API expects --
-    /// reported as unknown rather than guessed, the same policy already
-    /// used for a flow with no matching DNS answer.
-    private static func sourceAppIdentifier(from flow: NEFilterSocketFlow) -> String? {
-        guard let auditToken = flow.sourceAppAuditToken else { return nil }
-        var guestCode: SecCode?
-        let attributes = [kSecGuestAttributeAudit: auditToken] as CFDictionary
-        guard SecCodeCopyGuestWithAttributes(nil, attributes, [], &guestCode) == errSecSuccess,
-              let guestCode else { return nil }
-        var info: CFDictionary?
-        // SecCode is a SecStaticCode at the C level (the header says so),
-        // but Swift's importer doesn't carry that over as a subtype
-        // relationship -- the force-cast is bridging that gap, not an
-        // assumption that could fail here.
-        guard SecCodeCopySigningInformation(guestCode as! SecStaticCode, SecCSFlags(rawValue: kSecCSSigningInformation), &info) == errSecSuccess,
-              let info = info as? [String: Any] else { return nil }
-        return info[kSecCodeInfoIdentifier as String] as? String
     }
 
     private func tally(_ flow: NEFilterFlow, inboundBytes: Int = 0, outboundBytes: Int = 0) {
