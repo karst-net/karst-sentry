@@ -52,15 +52,21 @@ gets compiler/linker feedback, not Xcode's UI.
   karst-net/karst-sentry#41: confirmed on real hardware that a Network
   Extension provider's own networking can't reach anything off the
   local network at all, which uploading necessarily needs to. See
-  `SentryCore`'s `Uploader.swift` doc comment.
+  `SentryCore`'s `Uploader.swift` doc comment. Despite being a plain
+  LaunchDaemon rather than a System Extension, it's staged and signed
+  as a real, minimal `.app` bundle, the same shape as the two Network
+  Extension targets below — found on real hardware (karst-net/
+  karst-sentry#42) that `amfid`'s embedded-provisioning-profile lookup
+  requires an actual `Contents/` directory to walk up to and back down
+  into, and never finds a profile merely sitting on disk next to a
+  bare executable, regardless of entitlements.
 
 Each of the four non-`SentryCore` packages carries its own
 `.entitlements` file alongside `Package.swift` — `swift build` doesn't
 read it (that's `build-macos-app.sh`'s job, once a real bundle exists to
-sign). The three with a bundle of their own (every one but
-`KarstSentryReporter`, a bare LaunchDaemon binary with no bundle, just
-its own launchd plist instead) also carry an `Info.plist` the same way.
-They exist so the real values are written down, reviewed, and not
+sign). All four, `KarstSentryReporter` included, also carry an
+`Info.plist` the same way, each staged into its own bundle by that
+script. They exist so the real values are written down, reviewed, and not
 invented from scratch at packaging time. `net.karst.sentry.*` bundle
 identifiers, `group.net.karst.sentry`
 App Group, and `TEAMID` as a literal placeholder for your real 10-character

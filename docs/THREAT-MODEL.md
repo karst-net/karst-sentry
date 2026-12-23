@@ -72,14 +72,20 @@ directly, no admin rights needed, erasing unreported activity before it
 ever reached the collector, and quitting the app (one click, no prompt)
 stopped uploading entirely. Fixed by moving both the storage (now a
 root-owned directory, `SharedStorage.privilegedDirectory`) and the
-correlate-and-upload step itself (now `KarstSentryFilter`'s own
-`ReportingTimer`, not the host app) behind the same admin-auth boundary
-the System Extensions already had. The host app now only submits
-activation requests and reads (never writes) a capped, world-readable
-log of what's already been successfully reported, for the "Recent
-activity" display above — it has no access to anything not yet
-uploaded, and no way to stop the extensions from capturing, correlating,
-or uploading regardless of whether it's even running.
+correlate-and-upload step itself behind the same admin-auth boundary
+the System Extensions already had. That step is now split across two
+root processes rather than one — `KarstSentryFilter`'s own
+`CorrelationTimer` correlates, and `KarstSentryReporter` (a separate
+root LaunchDaemon, installed via `SMAppService.daemon()`, itself
+requiring admin approval the same way the System Extensions do) uploads
+— but the admin-auth boundary around both halves is the same one
+described here: neither is reachable or stoppable from the monitored
+account. The host app now only submits activation/registration requests
+and reads (never writes) a capped, world-readable log of what's already
+been successfully reported, for the "Recent activity" display above —
+it has no access to anything not yet uploaded, and no way to stop the
+extensions or the reporter daemon from capturing, correlating, or
+uploading regardless of whether it's even running.
 
 ## Why this repository is public
 
