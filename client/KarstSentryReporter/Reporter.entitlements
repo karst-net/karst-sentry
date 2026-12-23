@@ -9,10 +9,22 @@
   reads/writes SharedStorage.privilegedDirectory as an ordinary root
   process (that's a plain filesystem path, not an App-Group-scoped
   container URL, so no App Group entitlement is needed to reach it).
-  `application-identifier`/`team-identifier` are here only so this
-  binary's own identity matches the rest of this app's code, the same
-  reason the other three targets' entitlements carry them: not a
-  secret, since karst's own public repo already carries the real team ID.
+
+  `application-identifier`/`team-identifier` are here for the same
+  reason the other three targets' entitlements carry them, and this
+  one carries a `reporter.provisionprofile` (embed_profile'd in
+  build-macos-app.sh, same as those three) to back it. Found the hard
+  way on real hardware (2026-12-23) that this device requires it:
+  once SMAppService.daemon's register() itself was unblocked
+  (karst-net/karst-sentry#42, a Jamf Service Management allow-list
+  policy on the target device), launchd still refused to spawn this
+  binary at all: "Code has restricted entitlements, but the
+  validation of its code signature failed" (OS_REASON_CODESIGNING),
+  traced to amfid/taskgated-helper logging "No matching profile
+  found": this device's own managed-client provisioning-profile
+  enforcement (com.apple.ManagedClient:ProvisioningProfiles) requires
+  *any* new background item to carry one, not just ones whose
+  entitlements would otherwise need it.
 -->
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">

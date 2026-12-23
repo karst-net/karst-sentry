@@ -10,6 +10,12 @@
   Tunnel's), still requiring both NSExtension/NSExtensionPrincipalClass
   and NetworkExtension/NEProviderClasses per karst's own real-hardware
   finding (karst#159).
+
+  No NSAppTransportSecurity entry (there used to be one, for
+  shannon.homelab): moved to KarstSentryReporter/Info.plist along with
+  the uploading it existed for: this extension's own CorrelationTimer
+  never touches the network at all, so an ATS exception sitting here
+  would be dead weight.
 -->
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
@@ -34,33 +40,6 @@
     <string>Copyright the karst-sentry contributors. MIT OR Apache-2.0.</string>
     <key>NSSystemExtensionUsageDescription</key>
     <string>karst-sentry uses a system extension to observe network flows (remote address, protocol, byte counts) for its network-activity report.</string>
-    <key>NSAppTransportSecurity</key>
-    <dict>
-        <key>NSExceptionDomains</key>
-        <dict>
-            <!-- Not sparrow-wyvern.ts.net (a prior attempt, karst-net/
-                 karst-sentry#38): confirmed on real hardware that a
-                 Network Extension provider's own URLSession traffic
-                 cannot route through any active VPN tunnel at all:
-                 ATS was never the only blocker there, every request
-                 timed out even once ATS was satisfied. shannon.homelab
-                 reaches the collector over the regular internet (the
-                 home router port-forwards :8765 to shannon's collector),
-                 not a VPN tunnel, so that restriction doesn't apply
-                 here. It has no publicly-trusted TLS cert (it's a
-                 /etc/hosts alias for a bare port-forwarded IP, not a
-                 real DNS name ACME could validate), so this exception
-                 is scoped to just this one host rather than reaching
-                 for NSAllowsArbitraryLoads. -->
-            <key>shannon.homelab</key>
-            <dict>
-                <key>NSIncludesSubdomains</key>
-                <false/>
-                <key>NSExceptionAllowsInsecureHTTPLoads</key>
-                <true/>
-            </dict>
-        </dict>
-    </dict>
     <key>NSExtension</key>
     <dict>
         <key>NSExtensionPointIdentifier</key>

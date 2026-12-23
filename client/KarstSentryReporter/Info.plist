@@ -1,0 +1,62 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+  SPDX-License-Identifier: MIT OR Apache-2.0
+  Copyright the karst-sentry contributors.
+
+  Added (2026-12-23) only because a bare, bundle-less executable turned
+  out not to be enough on real hardware: amfid's embedded.provisionprofile
+  lookup needs a real Contents/ directory to walk up to and back down
+  into, and a plain file dropped next to the binary at
+  Contents/Library/LaunchDaemons/ (no bundle structure at all) was never
+  found, no matter the entitlements: confirmed by the exact same
+  "no eligible provisioning profiles found" / Code=-413 failure
+  persisting across several otherwise-different entitlements attempts.
+  Wrapping this in its own minimal .app bundle, the same shape as the two
+  System Extensions, is what actually let amfid find the profile. None of
+  LSUIElement/NSExtension/NetworkExtension keys apply here: launchd
+  invokes this executable directly by path, never through Launch
+  Services, so there's no Dock/menu-bar presence to suppress and no
+  extension point to declare. NSAppTransportSecurity does apply, though,
+  and moved here from KarstSentryFilter/Info.plist (which no longer
+  makes any network request at all, now that uploading lives here
+  instead): ATS evaluates against the bundle actually making the
+  request, confirmed on real hardware (2026-12-23) the hard way:
+  shannon.homelab's plain-HTTP exception living only in Filter's
+  Info.plist did nothing for this bundle's own URLSession calls.
+-->
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <key>CFBundleName</key>
+    <string>KarstSentryReporter</string>
+    <key>CFBundleDisplayName</key>
+    <string>karst-sentry Reporter</string>
+    <key>CFBundleIdentifier</key>
+    <string>net.karst.sentry.reporter</string>
+    <key>CFBundleExecutable</key>
+    <string>net.karst.sentry.reporter</string>
+    <key>CFBundlePackageType</key>
+    <string>APPL</string>
+    <key>CFBundleShortVersionString</key>
+    <string>0.0.0</string>
+    <key>CFBundleVersion</key>
+    <string>0.0.0</string>
+    <key>LSMinimumSystemVersion</key>
+    <string>13.0</string>
+    <key>NSHumanReadableCopyright</key>
+    <string>Copyright the karst-sentry contributors. MIT OR Apache-2.0.</string>
+    <key>NSAppTransportSecurity</key>
+    <dict>
+        <key>NSExceptionDomains</key>
+        <dict>
+            <key>shannon.homelab</key>
+            <dict>
+                <key>NSIncludesSubdomains</key>
+                <false/>
+                <key>NSExceptionAllowsInsecureHTTPLoads</key>
+                <true/>
+            </dict>
+        </dict>
+    </dict>
+</dict>
+</plist>

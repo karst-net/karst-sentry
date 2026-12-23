@@ -81,13 +81,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     /// main.swift) in the `system/` launchd domain -- `.daemon`, not
     /// `.agent`, is specifically what keeps it root-scoped rather than
     /// the console user's own, the same tamper-resistance bar the two
-    /// System Extensions are already held to. Idempotent and safe to
-    /// call every launch, same as the extension-activation loop above:
-    /// `register()` is a no-op once already `.enabled`, and this is the
-    /// only way to pick up a replaced daemon binary after an update.
+    /// System Extensions are already held to. Called unconditionally on
+    /// every launch, not guarded on `status != .enabled`: found on real
+    /// hardware (2026-12-23) that such a guard is exactly backwards --
+    /// `status` reads `.enabled` the moment registration first succeeds
+    /// and stays that way even once launchd's own copy of
+    /// ProgramArguments (its contents read at registration time, not
+    /// re-read from the plist on every spawn attempt) has gone stale
+    /// after an update, so skipping register() whenever already
+    /// `.enabled` is precisely what stopped it from ever picking up a
+    /// replaced daemon's new path. register() is cheap and, per Apple's
+    /// own documented usage, meant to be called every launch regardless
+    /// of current status.
     private static func registerReporterDaemon() {
         let service = SMAppService.daemon(plistName: "net.karst.sentry.reporter.plist")
-        guard service.status != .enabled else { return }
         do {
             try service.register()
             os_log("registered net.karst.sentry.reporter", log: log, type: .info)
