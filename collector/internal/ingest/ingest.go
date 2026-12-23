@@ -46,8 +46,12 @@ type eventWire struct {
 	DurationMS int64   `json:"duration_ms"`
 }
 
-// Handler serves POST /v1/devices/{id}/events.
-func Handler(s *store.Store, logger *slog.Logger) http.Handler {
+// Handler serves POST /v1/devices/{id}/events. nudge, if non-nil, is
+// called once after a batch containing at least one unresolved
+// (Domain == nil) event is stored -- wired to enrich.Runner.Nudge so a
+// newly-seen unresolved IP doesn't sit idle until that runner's own
+// next periodic tick.
+func Handler(s *store.Store, logger *slog.Logger, nudge func()) http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("POST /v1/devices/{id}/events", func(w http.ResponseWriter, r *http.Request) {
 		deviceID := r.PathValue("id")
@@ -94,6 +98,15 @@ func Handler(s *store.Store, logger *slog.Logger) http.Handler {
 			logger.Error("insert events", "device_id", deviceID, "error", err)
 			http.Error(w, "internal error", http.StatusInternalServerError)
 			return
+		}
+
+		if nudge != nil {
+			for _, e := range events {
+				if e.Domain == nil {
+					nudge()
+					break
+				}
+			}
 		}
 
 		logger.Info("ingested events", "device_id", deviceID, "count", len(events))

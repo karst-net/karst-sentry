@@ -38,7 +38,7 @@ func TestIngestRequiresBearerToken(t *testing.T) {
 	if err != nil {
 		t.Fatalf("CreateDevice: %v", err)
 	}
-	handler := Handler(s, testLogger())
+	handler := Handler(s, testLogger(), nil)
 
 	req := httptest.NewRequest(http.MethodPost, "/v1/devices/"+id+"/events", strings.NewReader(""))
 	rec := httptest.NewRecorder()
@@ -55,7 +55,7 @@ func TestIngestRejectsWrongToken(t *testing.T) {
 	if err != nil {
 		t.Fatalf("CreateDevice: %v", err)
 	}
-	handler := Handler(s, testLogger())
+	handler := Handler(s, testLogger(), nil)
 
 	req := httptest.NewRequest(http.MethodPost, "/v1/devices/"+id+"/events", strings.NewReader(""))
 	req.Header.Set("Authorization", "Bearer wrong-token")
@@ -73,7 +73,7 @@ func TestIngestAcceptsBatchAndStores(t *testing.T) {
 	if err != nil {
 		t.Fatalf("CreateDevice: %v", err)
 	}
-	handler := Handler(s, testLogger())
+	handler := Handler(s, testLogger(), nil)
 
 	body := `{"ts":1700000000,"domain":"example.com","remote_ip":"93.184.216.34","port":443,"proto":"TCP","bytes_in":100,"bytes_out":50,"duration_ms":10}
 {"ts":1700000100,"remote_ip":"203.0.113.5","port":53,"proto":"UDP","bytes_in":64,"bytes_out":32,"duration_ms":5}
@@ -102,7 +102,7 @@ func TestIngestAcceptsGzipBody(t *testing.T) {
 	if err != nil {
 		t.Fatalf("CreateDevice: %v", err)
 	}
-	handler := Handler(s, testLogger())
+	handler := Handler(s, testLogger(), nil)
 
 	var buf bytes.Buffer
 	gz := gzip.NewWriter(&buf)
@@ -126,7 +126,7 @@ func TestIngestRejectsOversizedBody(t *testing.T) {
 	if err != nil {
 		t.Fatalf("CreateDevice: %v", err)
 	}
-	handler := Handler(s, testLogger())
+	handler := Handler(s, testLogger(), nil)
 
 	// Must be valid NDJSON, repeated past the limit -- a body that's merely
 	// long but syntactically invalid (e.g. "aaaa...") fails fast on the
@@ -151,7 +151,7 @@ func TestIngestRejectsMissingRequiredField(t *testing.T) {
 	if err != nil {
 		t.Fatalf("CreateDevice: %v", err)
 	}
-	handler := Handler(s, testLogger())
+	handler := Handler(s, testLogger(), nil)
 
 	body := `{"ts":1700000000,"port":443,"proto":"TCP"}` + "\n" // missing remote_ip
 	req := httptest.NewRequest(http.MethodPost, "/v1/devices/"+id+"/events", strings.NewReader(body))
@@ -161,5 +161,31 @@ func TestIngestRejectsMissingRequiredField(t *testing.T) {
 
 	if rec.Code != http.StatusBadRequest {
 		t.Fatalf("expected 400 for missing remote_ip, got %d", rec.Code)
+	}
+}
+
+func TestIngestNudgesOnlyWhenABatchHasAnUnresolvedEvent(t *testing.T) {
+	s := testStore(t)
+	id, token, err := s.CreateDevice("laptop")
+	if err != nil {
+		t.Fatalf("CreateDevice: %v", err)
+	}
+	nudged := 0
+	handler := Handler(s, testLogger(), func() { nudged++ })
+
+	allResolved := `{"ts":1700000000,"domain":"example.com","remote_ip":"93.184.216.34","port":443,"proto":"TCP","bytes_in":1,"bytes_out":1,"duration_ms":1}` + "\n"
+	req := httptest.NewRequest(http.MethodPost, "/v1/devices/"+id+"/events", strings.NewReader(allResolved))
+	req.Header.Set("Authorization", "Bearer "+token)
+	handler.ServeHTTP(httptest.NewRecorder(), req)
+	if nudged != 0 {
+		t.Fatalf("expected no nudge when every event in the batch resolved, got %d", nudged)
+	}
+
+	hasUnresolved := `{"ts":1700000100,"remote_ip":"203.0.113.5","port":443,"proto":"TCP","bytes_in":1,"bytes_out":1,"duration_ms":1}` + "\n"
+	req = httptest.NewRequest(http.MethodPost, "/v1/devices/"+id+"/events", strings.NewReader(hasUnresolved))
+	req.Header.Set("Authorization", "Bearer "+token)
+	handler.ServeHTTP(httptest.NewRecorder(), req)
+	if nudged != 1 {
+		t.Fatalf("expected exactly one nudge when a batch contains an unresolved event, got %d", nudged)
 	}
 }

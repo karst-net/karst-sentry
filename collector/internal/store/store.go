@@ -37,25 +37,35 @@ CREATE TABLE IF NOT EXISTS visit_events (
 	client_app  TEXT,
 	bytes_in    INTEGER NOT NULL,
 	bytes_out   INTEGER NOT NULL,
-	duration_ms INTEGER NOT NULL
+	duration_ms INTEGER NOT NULL,
+	reverse_dns TEXT
 );
 
 CREATE INDEX IF NOT EXISTS visit_events_device_ts ON visit_events(device_id, ts);
+
+CREATE INDEX IF NOT EXISTS visit_events_needs_reverse_dns
+	ON visit_events(remote_ip) WHERE domain IS NULL AND reverse_dns IS NULL;
 `
 
 // migrations runs against a database that may already have the
-// visit_events table from before client_app existed -- CREATE TABLE IF
-// NOT EXISTS above never alters an existing table, so a column added
-// after the fact needs its own ALTER TABLE here. Run after schema, and
-// tolerant of already having been applied (sqlite's own wording for
-// that, checked by substring since the driver doesn't expose a typed
-// error for it), so this stays a no-op on every later startup.
+// visit_events table from before client_app/reverse_dns existed --
+// CREATE TABLE IF NOT EXISTS above never alters an existing table, so a
+// column added after the fact needs its own ALTER TABLE here. Run after
+// schema, and tolerant of already having been applied (sqlite's own
+// wording for that, checked by substring since the driver doesn't
+// expose a typed error for it), so this stays a no-op on every later
+// startup.
 func migrations(db *sql.DB) error {
-	if _, err := db.Exec(`ALTER TABLE visit_events ADD COLUMN client_app TEXT`); err != nil {
-		if strings.Contains(err.Error(), "duplicate column name") {
-			return nil
+	for _, stmt := range []string{
+		`ALTER TABLE visit_events ADD COLUMN client_app TEXT`,
+		`ALTER TABLE visit_events ADD COLUMN reverse_dns TEXT`,
+	} {
+		if _, err := db.Exec(stmt); err != nil {
+			if strings.Contains(err.Error(), "duplicate column name") {
+				continue
+			}
+			return fmt.Errorf("run migration %q: %w", stmt, err)
 		}
-		return fmt.Errorf("add client_app column: %w", err)
 	}
 	return nil
 }
@@ -195,6 +205,19 @@ type VisitEvent struct {
 	BytesIn    int64
 	BytesOut   int64
 	DurationMS int64
+	// ReverseDNS is the collector's own best-effort PTR lookup on
+	// RemoteIP, filled in asynchronously after ingest -- nil until a
+	// lookup has actually run, "" if one ran and found nothing. Never
+	// set when Domain is already non-nil: Domain is a real, on-device
+	// correlation of an actual DNS answer the device observed, while
+	// this is a guess made after the fact from the IP alone, and often
+	// names a CDN/hosting provider's own infrastructure rather than the
+	// site a person visited (see ReverseDNSLookup's own doc comment).
+	// Kept as a separate field rather than filled into Domain so the
+	// dashboard can keep being honest about which is which, matching
+	// this project's own stated principle (see Correlator's doc comment
+	// on the client side) of reporting unresolved rather than guessing.
+	ReverseDNS *string
 }
 
 // InsertEvents appends events to the store. Empty input is a no-op.
@@ -233,7 +256,7 @@ func (s *Store) InsertEvents(events []VisitEvent) error {
 // first.
 func (s *Store) QueryEvents(deviceID string, since, until time.Time) ([]VisitEvent, error) {
 	rows, err := s.db.Query(`
-		SELECT device_id, ts, domain, remote_ip, port, proto, client_app, bytes_in, bytes_out, duration_ms
+		SELECT device_id, ts, domain, remote_ip, port, proto, client_app, bytes_in, bytes_out, duration_ms, reverse_dns
 		FROM visit_events
 		WHERE device_id = ? AND ts >= ? AND ts < ?
 		ORDER BY ts DESC
@@ -249,7 +272,7 @@ func (s *Store) QueryEvents(deviceID string, since, until time.Time) ([]VisitEve
 		var ts int64
 		if err := rows.Scan(
 			&e.DeviceID, &ts, &e.Domain, &e.RemoteIP, &e.Port, &e.Proto, &e.ClientApp,
-			&e.BytesIn, &e.BytesOut, &e.DurationMS,
+			&e.BytesIn, &e.BytesOut, &e.DurationMS, &e.ReverseDNS,
 		); err != nil {
 			return nil, fmt.Errorf("scan event: %w", err)
 		}
@@ -257,6 +280,50 @@ func (s *Store) QueryEvents(deviceID string, since, until time.Time) ([]VisitEve
 		events = append(events, e)
 	}
 	return events, rows.Err()
+}
+
+// RemoteIPsNeedingReverseDNS returns up to limit distinct remote IPs
+// that have at least one event with no correlated domain and no
+// reverse-DNS lookup attempted yet, oldest first -- the work queue for
+// ReverseDNSLookup's background enrichment.
+func (s *Store) RemoteIPsNeedingReverseDNS(limit int) ([]string, error) {
+	rows, err := s.db.Query(`
+		SELECT DISTINCT remote_ip FROM visit_events
+		WHERE domain IS NULL AND reverse_dns IS NULL
+		ORDER BY ts ASC
+		LIMIT ?
+	`, limit)
+	if err != nil {
+		return nil, fmt.Errorf("query remote ips needing reverse dns: %w", err)
+	}
+	defer rows.Close()
+
+	var ips []string
+	for rows.Next() {
+		var ip string
+		if err := rows.Scan(&ip); err != nil {
+			return nil, fmt.Errorf("scan remote ip: %w", err)
+		}
+		ips = append(ips, ip)
+	}
+	return ips, rows.Err()
+}
+
+// SetReverseDNS records the result of a PTR lookup for every
+// currently-unresolved event to remoteIP, so it's never looked up
+// again. hostname is "" when the lookup ran but found nothing -- still
+// recorded, and still distinct from the NULL "never looked up" state
+// RemoteIPsNeedingReverseDNS queries for, so a negative result doesn't
+// get retried forever either.
+func (s *Store) SetReverseDNS(remoteIP, hostname string) error {
+	_, err := s.db.Exec(
+		`UPDATE visit_events SET reverse_dns = ? WHERE remote_ip = ? AND domain IS NULL AND reverse_dns IS NULL`,
+		hostname, remoteIP,
+	)
+	if err != nil {
+		return fmt.Errorf("set reverse dns: %w", err)
+	}
+	return nil
 }
 
 // DeleteEvents removes every visit event recorded for a device,

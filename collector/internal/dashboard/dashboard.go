@@ -119,12 +119,19 @@ func basicAuth(user, pass string, next http.Handler) http.Handler {
 }
 
 // domainSummary is one row of a device's top-domains table. `Domain` is
-// the remote IP address itself when no DNS answer correlated to any of
-// this row's flows -- never the literal placeholder "(unresolved)" a
+// the collector's own reverse-DNS guess when no DNS answer correlated
+// to any of this row's flows on-device, or failing that the remote IP
+// address itself -- never the literal placeholder "(unresolved)" a
 // reader can't act on, since the IP is exactly what a parent would need
-// to look up what the unresolved destination actually was.
+// to look up what the unresolved destination actually was. `Guessed`
+// is true only in the reverse-DNS case: it's a real signal, but a
+// weaker one than an on-device-observed DNS answer (a PTR record often
+// names a CDN/hosting provider's own infrastructure, not the site a
+// person visited), so the template marks it distinctly rather than
+// showing it identically to a confirmed domain.
 type domainSummary struct {
 	Domain    string
+	Guessed   bool
 	Category  string
 	Visits    int
 	Protocols string
@@ -223,15 +230,19 @@ func buildReport(device store.Device, events []store.VisitEvent, days int) devic
 
 	for _, e := range events {
 		domain := e.RemoteIP
+		guessed := false
 		if e.Domain != nil && *e.Domain != "" {
 			domain = *e.Domain
+		} else if e.ReverseDNS != nil && *e.ReverseDNS != "" {
+			domain = *e.ReverseDNS
+			guessed = true
 		}
 		client := clientAppLabel(e)
 
 		d := byDomain[domain]
 		if d == nil {
 			d = &domainSummary{
-				Domain: domain, Category: categoryFor(domain), FirstSeen: e.TS, LastSeen: e.TS,
+				Domain: domain, Guessed: guessed, Category: categoryFor(domain), FirstSeen: e.TS, LastSeen: e.TS,
 				protoSet: map[string]bool{}, clientSet: map[string]bool{},
 			}
 			byDomain[domain] = d
@@ -670,7 +681,7 @@ var deviceTemplate = template.Must(template.New("device").Funcs(funcs).Parse(`
 <thead><tr>{{range .DomainHeaders}}<th><a href="{{.Href}}">{{.Label}}</a>{{if .Indicator}} {{.Indicator}}{{end}}</th>{{end}}</tr></thead>
 <tbody>
 {{range .TopDomains}}
-<tr><td>{{.Domain}}</td><td>{{.Category}}</td><td>{{.Visits}}</td><td>{{span .FirstSeen .LastSeen "2006-01-02 15:04"}}</td><td>{{bytes .BytesIn}}</td><td>{{bytes .BytesOut}}</td><td>{{.Protocols}}</td><td>{{.Clients}}</td></tr>
+<tr><td>{{.Domain}}{{if .Guessed}} <span class="pill" title="No DNS answer for this IP was observed on-device -- this is the collector's own reverse-DNS lookup on the IP, which often names a CDN/hosting provider rather than the actual site.">reverse DNS</span>{{end}}</td><td>{{.Category}}</td><td>{{.Visits}}</td><td>{{span .FirstSeen .LastSeen "2006-01-02 15:04"}}</td><td>{{bytes .BytesIn}}</td><td>{{bytes .BytesOut}}</td><td>{{.Protocols}}</td><td>{{.Clients}}</td></tr>
 {{else}}
 <tr><td colspan="8" class="empty">No activity in this window.</td></tr>
 {{end}}

@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/karst-net/karst-sentry/collector/internal/dashboard"
+	"github.com/karst-net/karst-sentry/collector/internal/enrich"
 	"github.com/karst-net/karst-sentry/collector/internal/ingest"
 	"github.com/karst-net/karst-sentry/collector/internal/store"
 )
@@ -40,6 +41,8 @@ func main() {
 	}
 	defer s.Close()
 
+	reverseDNS := enrich.NewRunner(s, logger)
+
 	mux := http.NewServeMux()
 	// Unauthenticated and registered ahead of "/" on purpose: this is
 	// what deploy/nomad/karst-sentry.nomad.hcl's service check polls, and
@@ -49,7 +52,7 @@ func main() {
 		w.WriteHeader(http.StatusOK)
 		w.Write([]byte("ok"))
 	})
-	mux.Handle("/v1/devices/", ingest.Handler(s, logger))
+	mux.Handle("/v1/devices/", ingest.Handler(s, logger, reverseDNS.Nudge))
 	mux.Handle("/", dashboard.Handler(s, adminUser, adminPass))
 
 	server := &http.Server{
@@ -67,6 +70,8 @@ func main() {
 
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
+
+	go reverseDNS.Run(ctx)
 
 	serveErr := make(chan error, 1)
 	go func() {

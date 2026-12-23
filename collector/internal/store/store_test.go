@@ -205,6 +205,115 @@ func TestDeleteEventsRemovesOnlyThatDevice(t *testing.T) {
 	}
 }
 
+func TestOpenToleratesReverseDNSColumnAlreadyPresent(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "test.db")
+	s1, err := Open(path)
+	if err != nil {
+		t.Fatalf("first Open: %v", err)
+	}
+	s1.Close()
+
+	s2, err := Open(path)
+	if err != nil {
+		t.Fatalf("second Open should tolerate an already-present reverse_dns column, got: %v", err)
+	}
+	s2.Close()
+}
+
+func TestRemoteIPsNeedingReverseDNSOnlyReturnsUnattemptedUnresolvedIPs(t *testing.T) {
+	s := openTestStore(t)
+
+	id, _, err := s.CreateDevice("test device")
+	if err != nil {
+		t.Fatalf("CreateDevice: %v", err)
+	}
+
+	now := time.Now().UTC().Truncate(time.Second)
+	domain := "example.com"
+	if err := s.InsertEvents([]VisitEvent{
+		// Has a confirmed domain: never a candidate, regardless of
+		// reverse_dns, since the correlated answer is already better.
+		{DeviceID: id, TS: now, Domain: &domain, RemoteIP: "93.184.216.34", Port: 443, Proto: "TCP"},
+		// Unresolved, never looked up: the one that should come back.
+		{DeviceID: id, TS: now, RemoteIP: "203.0.113.5", Port: 443, Proto: "TCP"},
+		// Unresolved, but a second event to the same IP shouldn't
+		// duplicate it in the result.
+		{DeviceID: id, TS: now, RemoteIP: "203.0.113.5", Port: 443, Proto: "TCP"},
+	}); err != nil {
+		t.Fatalf("InsertEvents: %v", err)
+	}
+
+	ips, err := s.RemoteIPsNeedingReverseDNS(10)
+	if err != nil {
+		t.Fatalf("RemoteIPsNeedingReverseDNS: %v", err)
+	}
+	if len(ips) != 1 || ips[0] != "203.0.113.5" {
+		t.Fatalf("expected exactly [203.0.113.5], got %v", ips)
+	}
+
+	if err := s.SetReverseDNS("203.0.113.5", "host.example.net"); err != nil {
+		t.Fatalf("SetReverseDNS: %v", err)
+	}
+
+	again, err := s.RemoteIPsNeedingReverseDNS(10)
+	if err != nil {
+		t.Fatalf("RemoteIPsNeedingReverseDNS: %v", err)
+	}
+	if len(again) != 0 {
+		t.Fatalf("expected no more candidates once looked up, got %v", again)
+	}
+
+	got, err := s.QueryEvents(id, now.Add(-time.Hour), now.Add(time.Hour))
+	if err != nil {
+		t.Fatalf("QueryEvents: %v", err)
+	}
+	for _, e := range got {
+		if e.RemoteIP != "203.0.113.5" {
+			continue
+		}
+		if e.ReverseDNS == nil || *e.ReverseDNS != "host.example.net" {
+			t.Errorf("expected both 203.0.113.5 events to carry the reverse DNS result, got %+v", e.ReverseDNS)
+		}
+	}
+}
+
+func TestSetReverseDNSNegativeResultIsNotRetried(t *testing.T) {
+	s := openTestStore(t)
+
+	id, _, err := s.CreateDevice("test device")
+	if err != nil {
+		t.Fatalf("CreateDevice: %v", err)
+	}
+	now := time.Now().UTC().Truncate(time.Second)
+	if err := s.InsertEvents([]VisitEvent{
+		{DeviceID: id, TS: now, RemoteIP: "203.0.113.9", Port: 443, Proto: "TCP"},
+	}); err != nil {
+		t.Fatalf("InsertEvents: %v", err)
+	}
+
+	// An empty hostname records "looked up, found nothing" -- distinct
+	// from never having been attempted at all.
+	if err := s.SetReverseDNS("203.0.113.9", ""); err != nil {
+		t.Fatalf("SetReverseDNS: %v", err)
+	}
+
+	ips, err := s.RemoteIPsNeedingReverseDNS(10)
+	if err != nil {
+		t.Fatalf("RemoteIPsNeedingReverseDNS: %v", err)
+	}
+	if len(ips) != 0 {
+		t.Fatalf("expected a negative result not to be retried, got %v", ips)
+	}
+
+	got, err := s.QueryEvents(id, now.Add(-time.Hour), now.Add(time.Hour))
+	if err != nil {
+		t.Fatalf("QueryEvents: %v", err)
+	}
+	if got[0].ReverseDNS == nil || *got[0].ReverseDNS != "" {
+		t.Errorf("expected a recorded empty-string result, got %+v", got[0].ReverseDNS)
+	}
+}
+
 func TestGetDeviceAndListDevices(t *testing.T) {
 	s := openTestStore(t)
 
