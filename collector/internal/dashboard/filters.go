@@ -7,6 +7,7 @@ import (
 	"net"
 	"net/url"
 	"sort"
+	"strconv"
 
 	"github.com/karst-net/karst-sentry/collector/internal/store"
 )
@@ -170,7 +171,7 @@ func clientOptions(events []store.VisitEvent) []string {
 // far, always which column it's sorted by) never silently resets
 // another -- the date range, or any of these.
 func carryFilterParams(q url.Values, dst url.Values) {
-	for _, name := range []string{"start", "end", "noise", "proto_filter", "client"} {
+	for _, name := range []string{"start", "end", "noise", "proto_filter", "client", "min_down", "min_up"} {
 		if v := q.Get(name); v != "" {
 			dst.Set(name, v)
 		}
@@ -178,4 +179,58 @@ func carryFilterParams(q url.Values, dst url.Values) {
 	if protos := q["proto"]; len(protos) > 0 {
 		dst["proto"] = protos
 	}
+}
+
+// minBytesOption is one choice in the Downloaded/Uploaded minimum-size
+// filter dropdowns: Value is both the byte count compared against and
+// the query-string value that selects it; Label is 1024-based to match
+// formatBytes' own units, so "1K" here and "1.0 KiB" in the column it
+// filters mean the same amount.
+type minBytesOption struct {
+	Value int64
+	Label string
+}
+
+var minBytesOptions = []minBytesOption{
+	{0, "0B"},
+	{1 << 10, "1K"},
+	{10 << 10, "10K"},
+	{100 << 10, "100K"},
+	{1 << 20, "1M"},
+	{10 << 20, "10M"},
+}
+
+// parseMinBytes reads name from q as one of minBytesOptions' values,
+// defaulting to 0 (no filtering, since a row's bytes are never
+// negative) for anything absent or not one of the offered choices --
+// so a hand-edited or stale query string can't smuggle in an arbitrary
+// threshold the UI never offered.
+func parseMinBytes(q url.Values, name string) int64 {
+	v := q.Get(name)
+	for _, o := range minBytesOptions {
+		if strconv.FormatInt(o.Value, 10) == v {
+			return o.Value
+		}
+	}
+	return 0
+}
+
+// filterMinBytes keeps only rows whose bytesIn/bytesOut both meet their
+// respective minimums -- generic over domainSummary/daySummary (via
+// accessor funcs, since they share no common interface) the same way
+// sortColumn[T] is, since both are "one row type's two byte-count
+// fields" problems. A zero minimum always passes (a row's bytes are
+// never negative), so callers don't need to special-case "no filter
+// selected" themselves.
+func filterMinBytes[T any](rows []T, minIn, minOut int64, bytesIn, bytesOut func(T) int64) []T {
+	if minIn == 0 && minOut == 0 {
+		return rows
+	}
+	kept := make([]T, 0, len(rows))
+	for _, r := range rows {
+		if bytesIn(r) >= minIn && bytesOut(r) >= minOut {
+			kept = append(kept, r)
+		}
+	}
+	return kept
 }
