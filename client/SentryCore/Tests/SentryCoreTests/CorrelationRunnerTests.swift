@@ -75,6 +75,68 @@ struct CorrelationRunnerTests {
         )
     }
 
+    /// Drives records built exactly the way `FilterDataProvider` builds
+    /// them (`FlowRecord.closed`) through the real queues and
+    /// `CorrelationRunner`, rather than hand-picking `ts`. Every other
+    /// test here picks `ts` itself, which is how the filter's
+    /// start-time stamp and `Correlator`'s close-time assumption
+    /// disagreed without any test noticing (review, 2026-12-24): with
+    /// `ts` set to the start time, the long-lived flow below computes an
+    /// "open time" 75s before it really opened, ahead of its own DNS
+    /// answer, and comes back as a bare IP.
+    @Test func filterShapedFlowsResolveThroughTheRunner() throws {
+        let dir = FileManager.default.temporaryDirectory
+        let unique = UUID().uuidString
+        let dnsQueue = DurableQueue<DNSRecord>(fileURL: dir.appendingPathComponent("dns-\(unique).jsonl"))
+        let flowQueue = DurableQueue<FlowRecord>(fileURL: dir.appendingPathComponent("flow-\(unique).jsonl"))
+        let uploadQueue = DurableQueue<VisitEvent>(fileURL: dir.appendingPathComponent("upload-\(unique).jsonl"))
+
+        let t0 = Date()
+        try dnsQueue.append(DNSRecord(ts: t0, qname: "one.one.one.one", resolvedIPs: ["1.1.1.1"]))
+        try dnsQueue.append(DNSRecord(ts: t0.addingTimeInterval(1), qname: "example.com", resolvedIPs: ["93.184.216.34"]))
+        // Background DNS noise for the rest of the batch, as on real
+        // hardware, so the runner's merge and the correlator's pruning
+        // both get exercised.
+        var t = t0.addingTimeInterval(5)
+        while t < t0.addingTimeInterval(120) {
+            try dnsQueue.append(DNSRecord(ts: t, qname: "unrelated.example", resolvedIPs: ["10.0.0.1"]))
+            t = t.addingTimeInterval(5)
+        }
+
+        // Two flows, appended in the order the filter would append them
+        // (the order they close in): a short one that opens and closes
+        // just after its DNS answer, then a long-lived (75s keep-alive)
+        // one that opened 50ms after its own DNS answer.
+        let shortStart = t0.addingTimeInterval(1.05)
+        let shortClose = shortStart.addingTimeInterval(0.03)
+        let longStart = t0.addingTimeInterval(0.05)
+        let longClose = longStart.addingTimeInterval(75)
+        let short = FlowRecord.closed(
+            startedAt: shortStart, closedAt: shortClose, remoteIP: "93.184.216.34", port: 443, proto: "TCP",
+            clientApp: nil, bytesIn: 100, bytesOut: 50
+        )
+        let long = FlowRecord.closed(
+            startedAt: longStart, closedAt: longClose, remoteIP: "1.1.1.1", port: 443, proto: "TCP",
+            clientApp: nil, bytesIn: 1000, bytesOut: 1000
+        )
+        #expect(long.ts == longClose, "filter records are stamped at close")
+        #expect(abs(long.durationMS - 75_000) <= 1, "duration is close minus start")
+        try flowQueue.append(short)
+        try flowQueue.append(long)
+
+        let runner = CorrelationRunner(dnsQueue: dnsQueue, flowQueue: flowQueue, uploadQueue: uploadQueue)
+        #expect(try runner.run() == 2)
+
+        let uploaded = try uploadQueue.pending()
+        #expect(uploaded.count == 2)
+        #expect(uploaded.first?.domain == "example.com")
+        #expect(uploaded.last?.domain == "one.one.one.one", "a long-lived flow should still match the DNS answer it opened with")
+        // Whole seconds on the wire, so allow for the truncation landing
+        // either side of a second boundary.
+        let uploadedTS = try #require(uploaded.last?.ts)
+        #expect(abs(uploadedTS - Int64(longClose.timeIntervalSince1970)) <= 1, "the event carries the close time")
+    }
+
     @Test func runningTwiceWithNoNewDataIsANoOp() throws {
         let dir = FileManager.default.temporaryDirectory
         let unique = UUID().uuidString

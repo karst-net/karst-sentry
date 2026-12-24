@@ -25,7 +25,16 @@ public struct DNSRecord: Codable, Sendable {
 /// tally. `bytesIn`/`bytesOut` accumulate over the flow's lifetime and
 /// this record is only emitted once the flow closes. Like `DNSRecord`,
 /// only ever serialized to this device's own on-disk queue.
+///
+/// `ts` is when the flow *closed*, not when it opened: `Correlator`
+/// recovers the open time as `ts - durationMS`, and `CorrelationRunner`
+/// merges flows against DNS records assuming the flow queue is in
+/// close-time order (which is the order the filter appends in). Build
+/// records with `FlowRecord.closed(startedAt:closedAt:...)` rather than
+/// picking `ts` by hand -- see that function for how stamping the open
+/// time here instead broke domain matching for nearly every flow.
 public struct FlowRecord: Codable, Sendable {
+    /// When the flow closed. See the type's doc comment.
     public let ts: Date
     public let remoteIP: String
     public let port: Int
@@ -48,6 +57,44 @@ public struct FlowRecord: Codable, Sendable {
         self.bytesIn = bytesIn
         self.bytesOut = bytesOut
         self.durationMS = durationMS
+    }
+
+    /// The record `KarstSentryFilter`'s `FilterDataProvider` emits when a
+    /// flow finishes: `ts` is `closedAt`, and `durationMS` is the time
+    /// between `startedAt` and `closedAt`.
+    ///
+    /// Found in review (2026-12-24): the filter used to stamp `ts` with
+    /// the flow's *start* time while `Correlator` (and
+    /// docs/ARCHITECTURE.md) treat it as close time and subtract
+    /// `durationMS` to get back to the open time. The two together put
+    /// the computed "open time" a full flow duration *before* the flow
+    /// really opened -- before the DNS answer that led to it -- so any
+    /// flow lasting longer than the gap between its DNS lookup and its
+    /// connect (i.e. almost all of them) could never match, which is the
+    /// ~99% bare-IP report the 2026-12-23 `Correlator` change was trying
+    /// to fix from the other side. Building the record here, in
+    /// SentryCore, keeps the filter's real record shape under the same
+    /// tests that drive `CorrelationRunner`.
+    public static func closed(
+        startedAt: Date,
+        closedAt: Date,
+        remoteIP: String,
+        port: Int,
+        proto: String,
+        clientApp: String?,
+        bytesIn: Int64,
+        bytesOut: Int64
+    ) -> FlowRecord {
+        FlowRecord(
+            ts: closedAt,
+            remoteIP: remoteIP,
+            port: port,
+            proto: proto,
+            clientApp: clientApp,
+            bytesIn: bytesIn,
+            bytesOut: bytesOut,
+            durationMS: max(0, Int64(closedAt.timeIntervalSince(startedAt) * 1000))
+        )
     }
 }
 
