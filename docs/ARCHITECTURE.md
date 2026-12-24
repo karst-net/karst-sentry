@@ -199,19 +199,41 @@ answer.
 
 Widening `matchWindow` closed the DNS-TTL-caching gap above, but a
 separate, structurally different chunk of `domain: null` events remained
-even after that fix: real DNS queries were visibly going out on the
-device (captured in `KarstSentryDNSProxy`'s own queue) for domains the
-unresolved flows' remote IPs never matched, no matter the window --
-because those flows' own lookups never reached the device's DNS proxy
-at all. The most likely cause (2026-12-23) is DNS-over-HTTPS: some
-traffic resolves names through an encrypted resolver that bypasses the
-system resolver, so there is no DNS query for `KarstSentryDNSProxy` to
-have ever seen, on-device, for any window size to catch. No amount of
-client-side correlation tuning fixes a query the client never observed.
+even after that fix, with no nearby DNS answer for the flow's remote IP
+at all -- not even an older one outside the window. The first
+hypothesis (2026-12-23) was DNS-over-HTTPS: some traffic resolving
+names through an encrypted resolver that bypasses the system resolver
+entirely, so there'd be no query for `KarstSentryDNSProxy` to ever see.
+Investigated properly once reverse-DNS enrichment made the gap easy to
+inspect, and ruled out: iCloud Private Relay is confirmed disabled via
+the existing MDM profile, and the monitored account's own Chrome
+profile has no explicit Secure DNS override (Chrome's automatic
+upgrade-to-DoH only triggers for a short list of known public
+resolvers, and this network's actual nameservers -- the home router,
+Tailscale's MagicDNS -- aren't on it).
 
-Rather than force cleartext DNS (blocking DoH resolvers outright, which
-would affect every app on the device, not just reporting), the
-collector itself now does a best-effort reverse-DNS (PTR) lookup on
+What the data actually shows: the *same* remote IP, within seconds,
+with both a confirmed domain on some flows and `null` on others --
+e.g. one shared Apple edge IP serving `fmip.fe2.apple-dns.net`,
+`p161-contacts.icloud.com`, and three more hostnames, where every
+short (sub-second) flow resolved cleanly and every long (30s-280s)
+flow next to them didn't; the same pattern on a Fastly IP serving six
+different `cnn.com` API subdomains. If DoH were bypassing the proxy
+for this traffic, correlation would never succeed on these IPs at
+all -- instead it succeeds and fails right next to each other. The
+real cause looks like ordinary HTTP keep-alive/connection reuse: once
+a connection to a shared CDN/edge IP is established from one real,
+observed DNS query, the OS or app can reuse it (or multiplex a
+different hostname over it) for a later flow with no fresh query at
+all, so that flow has no DNS answer to correlate against regardless of
+window size -- a client-side limitation no amount of correlation
+tuning can fix, but a different and more mundane one than encrypted
+DNS.
+
+Rather than guess at blocking some resolvers (which wouldn't address
+the actual cause above, and would affect every app on the device, not
+just reporting), the collector itself now does a best-effort
+reverse-DNS (PTR) lookup on
 `remote_ip` whenever an ingested event arrives with no correlated
 domain: `internal/enrich.Runner`, started once from `main`, runs on its
 own goroutine and wakes either on a periodic tick or a `Nudge()` from

@@ -103,10 +103,12 @@ of the design, not a risk to be minimized by keeping the repo private.
   is reported honestly rather than silently guessed. The collector does
   make one best-effort guess of its own after the fact — a reverse-DNS
   (PTR) lookup on the remote IP, run server-side, mainly to catch traffic
-  whose DNS query never touched the device's own resolver (e.g.
-  DNS-over-HTTPS) — but that result is stored and shown separately from
-  a real on-device-correlated domain, and clearly marked wherever it's
-  shown, rather than presented with the same confidence.
+  for which no DNS query the device observed ever matches (investigated
+  2026-12-23: mostly ordinary HTTP connection reuse over shared CDN/edge
+  IPs, not encrypted DNS bypassing the device — see
+  `docs/ARCHITECTURE.md`) — but that result is stored and shown
+  separately from a real on-device-correlated domain, and clearly marked
+  wherever it's shown, rather than presented with the same confidence.
 - IPv6 correlation specifically can under-match: the DNS parser doesn't
   produce RFC 5952 zero-compressed addresses, so a flow's OS-reported
   endpoint string may not exactly match a DNS answer's address string even

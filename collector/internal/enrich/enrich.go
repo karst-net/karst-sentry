@@ -3,15 +3,18 @@
 
 // Package enrich fills in a best-effort hostname for visit events whose
 // remote IP was never correlated to a domain on-device -- most often
-// because the device's own DNS proxy never saw a query for it at all
-// (e.g. DNS-over-HTTPS bypassing the system resolver entirely), which
-// no amount of client-side correlation-window tuning can fix (see
-// client/SentryCore's own Correlator doc comment). A PTR (reverse DNS)
-// lookup on the IP is a weaker signal than an on-device-observed DNS
-// answer -- it often names a CDN/hosting provider's own infrastructure
-// (e.g. an AWS ec2-*.compute-1 hostname) rather than the site a person
-// actually visited -- so its result is stored separately
-// (VisitEvent.ReverseDNS), never folded into Domain.
+// because no DNS query the device's own proxy observed matches that
+// flow at all, typically ordinary HTTP connection reuse over a shared
+// CDN/edge IP rather than encrypted DNS bypassing the device (see
+// docs/ARCHITECTURE.md's "Why the collector also runs its own
+// reverse-DNS lookups" for how that was confirmed), which no amount of
+// client-side correlation-window tuning can fix (see client/SentryCore's
+// own Correlator doc comment). A PTR (reverse DNS) lookup on the IP is
+// a weaker signal than an on-device-observed DNS answer -- it often
+// names a CDN/hosting provider's own infrastructure (e.g. an AWS
+// ec2-*.compute-1 hostname) rather than the site a person actually
+// visited -- so its result is stored separately (VisitEvent.ReverseDNS),
+// never folded into Domain.
 package enrich
 
 import (
