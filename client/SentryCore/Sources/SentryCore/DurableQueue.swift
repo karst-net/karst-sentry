@@ -68,6 +68,7 @@ import Glibc
 /// is doing to the same path.
 public final class DurableQueue<Record: Codable> {
     private let fileURL: URL
+    private let offsetURL: URL
     private let lock = NSLock()
     private let encoder = JSONEncoder()
     private let decoder = JSONDecoder()
@@ -75,8 +76,21 @@ public final class DurableQueue<Record: Codable> {
     private let logger = Logger(subsystem: "net.karst.sentry", category: "DurableQueue")
     #endif
 
-    public init(fileURL: URL) {
+    /// Below this many consumed-but-not-yet-reclaimed bytes, `removeFirst`
+    /// never bothers compacting the file -- not worth even the small risk
+    /// described on `removeFirst` for a queue that's barely grown. An
+    /// instance-level `let` with a default, not a shared static: Swift
+    /// doesn't allow a stored `static var` on a generic type at all, and
+    /// a mutable global would need its own concurrency-safety story for
+    /// no real benefit here -- the only reason to vary it is a test
+    /// constructing its own instance.
+    private let compactionThreshold: Int
+
+    public init(fileURL: URL, compactionThreshold: Int = 1 << 20) {
         self.fileURL = fileURL
+        self.offsetURL = fileURL.deletingLastPathComponent()
+            .appendingPathComponent(fileURL.lastPathComponent + ".offset")
+        self.compactionThreshold = compactionThreshold
         if !FileManager.default.fileExists(atPath: fileURL.path) {
             // Explicit 0o644, not whatever the creating process's umask
             // would otherwise leave: `SharedStorage`'s privileged queues
@@ -155,25 +169,94 @@ public final class DurableQueue<Record: Codable> {
     /// All pending records currently on disk, oldest first.
     public func pending() throws -> [Record] {
         try timed("pending") {
-            try parse(Data(contentsOf: fileURL))
+            let data = try Data(contentsOf: fileURL)
+            let offset = min(try readOffset(), data.count)
+            return try parse(data.suffix(from: offset))
         }
     }
 
     /// Removes the first `count` pending records. Call only after a batch
     /// of exactly those records has been fully consumed (correlated, or
     /// uploaded, depending on which queue this is).
+    ///
+    /// Tracks a read offset into the file rather than rewriting the whole
+    /// remainder on every call, which used to cost O(remaining backlog)
+    /// *per batch* -- fine normally, but found in production
+    /// (2026-12-23) to rewrite over 2GB in under 10 minutes while
+    /// draining a large backlog that built up during an outage (the
+    /// reporter daemon crash-looping on a mid-deploy code-signature
+    /// mismatch), an entirely avoidable cost on top of an already-bad
+    /// situation. The common case now only touches `offsetURL`, a tiny
+    /// file, no matter how large the backlog is.
+    ///
+    /// The file itself is only physically rewritten -- to reclaim the
+    /// consumed prefix's disk space -- once consumed-but-unreclaimed
+    /// bytes cross `compactionThreshold` *and* amount to at least half
+    /// the file, so the cost of a compaction amortizes across every
+    /// `removeFirst` call since the last one (same reasoning as a
+    /// growable array that doubles), rather than happening every call.
+    ///
+    /// That compaction's two writes (the shrunk file, the offset reset
+    /// to 0) can't be made atomic as a pair with plain POSIX files, so
+    /// the offset reset is written *first* on purpose: a crash between
+    /// the two leaves offset 0 paired with the *old*, not-yet-shrunk
+    /// file, so already-consumed records reappear as pending and get
+    /// reprocessed once more (a duplicate upload, a duplicate dashboard
+    /// row -- loud, self-evident, and already an accepted possibility
+    /// of this queue's at-least-once design, per its own doc comment).
+    /// The other ordering would instead leave a stale, too-large offset
+    /// paired with the *new*, already-shrunk file -- silently skipping
+    /// genuinely pending records. Given a choice between a rare loud
+    /// duplicate and a rare silent gap, a project built around reporting
+    /// honestly rather than guessing takes the loud one every time.
     public func removeFirst(_ count: Int) throws {
         try timed("removeFirst") {
-            let lines = try parseLines(Data(contentsOf: fileURL))
-            let remaining = lines.dropFirst(count)
+            let data = try Data(contentsOf: fileURL)
+            let offset = min(try readOffset(), data.count)
+            let consumed = Self.byteLength(ofFirstLines: count, in: data.suffix(from: offset))
+            let newOffset = offset + consumed
 
-            var out = Data()
-            for line in remaining {
-                out.append(contentsOf: line)
-                out.append(UInt8(ascii: "\n"))
+            guard newOffset >= compactionThreshold, newOffset * 2 >= data.count else {
+                try writeOffset(newOffset)
+                return
             }
-            try out.write(to: fileURL, options: .atomic)
+            try writeOffset(0)
+            try data.suffix(from: newOffset).write(to: fileURL, options: .atomic)
         }
+    }
+
+    private func readOffset() throws -> Int {
+        guard let data = FileManager.default.contents(atPath: offsetURL.path),
+              let text = String(data: data, encoding: .utf8),
+              let value = Int(text.trimmingCharacters(in: .whitespacesAndNewlines))
+        else {
+            return 0
+        }
+        return max(0, value)
+    }
+
+    private func writeOffset(_ offset: Int) throws {
+        try Data(String(offset).utf8).write(to: offsetURL, options: .atomic)
+    }
+
+    /// The byte length of the first `count` newline-terminated lines in
+    /// data, or data's whole length if it holds fewer than `count` lines
+    /// -- matching `dropFirst(count)` on parsed lines' own behavior when
+    /// asked to drop more lines than exist.
+    private static func byteLength(ofFirstLines count: Int, in data: Data) -> Int {
+        guard count > 0 else { return 0 }
+        var linesSeen = 0
+        var index = data.startIndex
+        while index < data.endIndex {
+            if data[index] == UInt8(ascii: "\n") {
+                linesSeen += 1
+                if linesSeen == count {
+                    return data.distance(from: data.startIndex, to: index) + 1
+                }
+            }
+            index = data.index(after: index)
+        }
+        return data.count
     }
 
     /// Appends `records`, then trims from the front if the queue now
@@ -183,6 +266,14 @@ public final class DurableQueue<Record: Codable> {
     /// already guards elsewhere. Self-contained rather than calling
     /// `append`/`removeFirst` in turn: both already take `lock` (via
     /// `timed`), which is not reentrant.
+    ///
+    /// Deliberately ignores `offsetURL` entirely, unlike `removeFirst` --
+    /// correct only as long as a given file is drained by *either*
+    /// `removeFirst` or `appendCapped`, never both (true today: this is
+    /// only ever called on `reportedLog`, which no other method touches).
+    /// Fine to stay a full rewrite every call regardless: bounded by
+    /// `maxCount`, not by backlog size, so it was never the thing that
+    /// needed fixing in `removeFirst`'s own doc comment above.
     public func appendCapped(_ records: [Record], maxCount: Int) throws {
         guard !records.isEmpty else { return }
         try timed("appendCapped") {
