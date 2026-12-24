@@ -187,15 +187,18 @@ final class FilterDataProvider: NEFilterDataProvider {
         }
         lock.unlock()
 
-        let record = FlowRecord(
-            ts: entry.startedAt,
+        // Stamped at close, not entry.startedAt: Correlator works out the
+        // open time as ts - durationMS. See FlowRecord.closed's own doc
+        // comment for how stamping the start time here broke matching.
+        let record = FlowRecord.closed(
+            startedAt: entry.startedAt,
+            closedAt: Date(),
             remoteIP: entry.remoteIP,
             port: entry.port,
             proto: entry.proto,
             clientApp: entry.clientApp,
             bytesIn: bytesIn ?? entry.bytesIn,
-            bytesOut: bytesOut ?? entry.bytesOut,
-            durationMS: Int64(Date().timeIntervalSince(entry.startedAt) * 1000)
+            bytesOut: bytesOut ?? entry.bytesOut
         )
         try? flowQueue?.append(record)
     }
