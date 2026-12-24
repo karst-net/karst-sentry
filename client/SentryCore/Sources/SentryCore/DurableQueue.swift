@@ -61,14 +61,29 @@ import Glibc
 /// that read and that replace, the replace's atomic write is still based
 /// on the stale pre-append read, and silently discards the freshly
 /// appended, never-uploaded record when it overwrites the file. `timed`
-/// below closes that gap with `flock` (an OS-level, cross-process lock on
-/// the file itself, unlike `lock`), held for exactly the same span `lock`
+/// below closes that gap with `flock` (an OS-level, cross-process lock,
+/// unlike `lock`, taken on the sidecar `lockURL` -- see below for why not
+/// on the data file itself), held for exactly the same span `lock`
 /// already was -- same reasoning either way: a process-local `NSLock`
 /// has nothing to say about what a different process's file descriptor
 /// is doing to the same path.
+///
+/// That `flock` has to be taken on `lockURL`, a sidecar file nothing
+/// ever replaces, not on `fileURL` itself: `removeFirst`'s compaction
+/// and `appendCapped`'s trim both finish with an `.atomic` write, which
+/// renames a new file -- a new inode -- over `fileURL`. A lock taken on
+/// the data file's own descriptor is a lock on whichever inode that
+/// descriptor happened to open, so once one of those renames lands, a
+/// caller already blocked on the old inode and a caller that opens the
+/// path afresh each get "their" lock at the same time, and the second
+/// can append to the new file after the first read it but before the
+/// first replaces it -- the exact lost append the `flock` existed to
+/// prevent (review of 2026-12-24). The sidecar's inode never changes,
+/// so every caller in every process contends on the same one.
 public final class DurableQueue<Record: Codable> {
     private let fileURL: URL
     private let offsetURL: URL
+    private let lockURL: URL
     private let lock = NSLock()
     private let encoder = JSONEncoder()
     private let decoder = JSONDecoder()
@@ -90,7 +105,19 @@ public final class DurableQueue<Record: Codable> {
         self.fileURL = fileURL
         self.offsetURL = fileURL.deletingLastPathComponent()
             .appendingPathComponent(fileURL.lastPathComponent + ".offset")
+        self.lockURL = fileURL.deletingLastPathComponent()
+            .appendingPathComponent(fileURL.lastPathComponent + ".lock")
         self.compactionThreshold = compactionThreshold
+        // Same explicit 0o644 as the data file below, for the same
+        // reason, and so the host app (which only reads) can still open
+        // it to take the lock. It never holds any data, only an inode
+        // for `flock` to lock -- see `timed`.
+        if !FileManager.default.fileExists(atPath: lockURL.path) {
+            FileManager.default.createFile(
+                atPath: lockURL.path, contents: nil,
+                attributes: [.posixPermissions: 0o644]
+            )
+        }
         if !FileManager.default.fileExists(atPath: fileURL.path) {
             // Explicit 0o644, not whatever the creating process's umask
             // would otherwise leave: `SharedStorage`'s privileged queues
@@ -125,11 +152,18 @@ public final class DurableQueue<Record: Codable> {
         // does on its own, since `flock`'s cross-process exclusion comes
         // from holding this descriptor's lock for `body`'s whole
         // duration, not from which descriptor the I/O itself happens
-        // through. `O_RDONLY`/no-create: `init` already guarantees the
-        // file exists before any `DurableQueue` method can be called.
-        let fd = open(fileURL.path, O_RDONLY)
+        // through. Opened on `lockURL`, never `fileURL`: see the type's
+        // own doc comment for why a lock on the data file stops
+        // excluding anything the moment compaction replaces it.
+        let fd = openLockDescriptor()
         if fd >= 0 {
             flock(fd, LOCK_EX)
+        } else {
+            #if canImport(os)
+            logger.error(
+                "\(operation, privacy: .public) on \(self.fileURL.lastPathComponent, privacy: .public): could not open \(self.lockURL.lastPathComponent, privacy: .public) (errno \(errno)), proceeding without the cross-process lock"
+            )
+            #endif
         }
         defer {
             if fd >= 0 {
@@ -152,6 +186,29 @@ public final class DurableQueue<Record: Codable> {
         }
         #endif
         return result
+    }
+
+    /// Opens `lockURL` for `flock`. `init` normally created it already;
+    /// this only creates it itself if something removed it since, and
+    /// then re-asserts 0o644 explicitly (as `init` does via
+    /// `FileManager`), since `open`'s own mode is filtered through the
+    /// caller's umask. `O_EXCL` so only the process that actually
+    /// created the file touches its mode; anyone who loses that race
+    /// just opens the winner's. Returns -1 if it can't be opened at all
+    /// (e.g. the unprivileged host app finding it missing in a
+    /// directory it can't write to).
+    private func openLockDescriptor() -> Int32 {
+        let path = lockURL.path
+        let existing = open(path, O_RDONLY | O_CLOEXEC)
+        if existing >= 0 || errno != ENOENT {
+            return existing
+        }
+        let created = open(path, O_RDONLY | O_CLOEXEC | O_CREAT | O_EXCL, mode_t(0o644))
+        if created >= 0 {
+            _ = fchmod(created, mode_t(0o644))
+            return created
+        }
+        return open(path, O_RDONLY | O_CLOEXEC)
     }
 
     public func append(_ record: Record) throws {
