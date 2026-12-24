@@ -21,6 +21,22 @@
 # address, which is dependent on Docker bridge internals that vary by
 # network driver and aren't worth relying on here.
 
+#
+# TLS and what's exposed: Caddy terminates TLS for this hostname with a
+# publicly trusted certificate it obtains and renews itself (automatic
+# HTTPS). The home router should forward only TCP 443 to Caddy -- not
+# the collector's own ports, and not port 80: with 443 alone, Caddy
+# still completes the ACME TLS-ALPN-01 challenge. Only the agents'
+# upload route is proxied; everything else, including the admin
+# dashboard, gets a 404 here. The dashboard lives on the collector's
+# separate admin port (8086 by default), reachable over the LAN or the
+# tailnet only, never through this site block.
+
 sentry.example.com {
-	reverse_proxy shannon-host.example.internal:8085
+	handle /v1/devices/* {
+		reverse_proxy shannon-host.example.internal:8085
+	}
+	handle {
+		respond 404
+	}
 }

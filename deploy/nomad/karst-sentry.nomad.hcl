@@ -27,7 +27,13 @@ variable "collector_image" {
 variable "listen_port" {
   type        = number
   default     = 8085
-  description = "Port the collector listens on inside its container; also the host-mapped port Caddy proxies to."
+  description = "Agents' ingest port inside the container; also the host-mapped port Caddy proxies /v1/devices/* to. Never forward this from the router directly: only Caddy's 443 is forwarded."
+}
+
+variable "admin_port" {
+  type        = number
+  default     = 8086
+  description = "Admin dashboard port inside the container and on the host. Reach it over the LAN or tailnet only; never port-forward it or add it to a public Caddy site."
 }
 
 variable "admin_user" {
@@ -62,6 +68,13 @@ job "karst-sentry" {
       port "http" {
         static = var.listen_port
       }
+      # The dashboard's own port, kept off the ingest port on purpose
+      # (see collector/cmd/karst-sentry-collector/main.go): the router
+      # forwards only 443 to Caddy, and Caddy only proxies the agents'
+      # ingest routes, so nothing public ever reaches this one.
+      port "admin" {
+        static = var.admin_port
+      }
     }
 
     task "collector" {
@@ -79,17 +92,21 @@ job "karst-sentry" {
       # agent's config or restarting it at all.
       config {
         image           = var.collector_image
-        ports           = ["http"]
+        ports           = ["http", "admin"]
         network_mode    = var.docker_network
         network_aliases = ["karst-sentry-collector"]
         volumes         = ["${var.data_dir}:/data"]
       }
 
       env {
-        KARST_SENTRY_LISTEN_ADDR = ":${var.listen_port}"
-        KARST_SENTRY_SQLITE_PATH = "/data/karst-sentry.db"
-        KARST_SENTRY_ADMIN_USER  = var.admin_user
-        KARST_SENTRY_ADMIN_PASS  = var.admin_pass
+        KARST_SENTRY_LISTEN_ADDR       = ":${var.listen_port}"
+        # All interfaces inside the container, so Docker's port mapping
+        # can reach it; what keeps it private is that nothing forwards
+        # the host's var.admin_port.
+        KARST_SENTRY_ADMIN_LISTEN_ADDR = ":${var.admin_port}"
+        KARST_SENTRY_SQLITE_PATH       = "/data/karst-sentry.db"
+        KARST_SENTRY_ADMIN_USER        = var.admin_user
+        KARST_SENTRY_ADMIN_PASS        = var.admin_pass
       }
 
       resources {

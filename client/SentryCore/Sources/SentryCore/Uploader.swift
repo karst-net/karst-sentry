@@ -7,7 +7,9 @@ public struct UploaderConfig: Sendable {
     /// The collector's base URL, e.g. `https://sentry.example.com`. Plain
     /// HTTPS -- no Karst dependency. If Karst happens to be installed and
     /// its mesh DNS resolves this same hostname internally, that's
-    /// incidental to this code, not something it branches on.
+    /// incidental to this code, not something it branches on. Must be
+    /// `https`: `flush()` refuses anything else rather than send the
+    /// bearer token in cleartext (see `UploaderError.insecureCollectorURL`).
     public let collectorURL: URL
     public let deviceID: String
     public let token: String
@@ -21,6 +23,26 @@ public struct UploaderConfig: Sendable {
 
 public enum UploaderError: Error {
     case unexpectedResponse(statusCode: Int)
+    /// `collector_url` isn't `https`. Every request carries this device's
+    /// bearer token and its activity reports, so a plain-HTTP URL is
+    /// refused outright instead of relying on App Transport Security
+    /// alone (an ATS exception in some bundle's Info.plist is exactly how
+    /// cleartext uploads happened before; see KarstSentryReporter's
+    /// Info.plist).
+    case insecureCollectorURL(String)
+}
+
+/// So `KarstSentryReporter`'s `localizedDescription` log line says what
+/// actually went wrong instead of a bare enum case number.
+extension UploaderError: LocalizedError {
+    public var errorDescription: String? {
+        switch self {
+        case .unexpectedResponse(let statusCode):
+            return "collector responded with HTTP \(statusCode), expected 202"
+        case .insecureCollectorURL(let url):
+            return "collector_url must be https (got \(url)); refusing to send reports or the device token in cleartext"
+        }
+    }
 }
 
 /// Periodically drains a `DurableQueue<VisitEvent>` to the collector. Uncompressed
@@ -94,6 +116,12 @@ public final class Uploader {
     /// (0 if the queue was empty).
     @discardableResult
     public func flush() async throws -> Int {
+        // Checked before looking at the queue, so a misconfigured
+        // `collector_url` fails loudly on every pass, backlog or not,
+        // rather than only once there's something to send.
+        guard config.collectorURL.scheme?.lowercased() == "https" else {
+            throw UploaderError.insecureCollectorURL(config.collectorURL.absoluteString)
+        }
         var totalUploaded = 0
         while true {
             let pending = try queue.pending()

@@ -1,0 +1,40 @@
+name: collector go test
+
+# The collector's own unit tests, on every PR and push that touches it.
+# collector-image-build-push.yml only builds the image on main, so
+# without this nothing in CI ever ran `go test` for the collector.
+# Linux only: no macOS runner needed, so this doesn't wait on macOS
+# runner capacity the way the Swift workflows do.
+
+on:
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - 'collector/**'
+      - '.github/workflows/collector-go-test.yml'
+  push:
+    branches: [main]
+    paths:
+      - 'collector/**'
+      - '.github/workflows/collector-go-test.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    name: go vet + go test
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    defaults:
+      run:
+        working-directory: collector
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: collector/go.mod
+          cache-dependency-path: collector/go.sum
+      - run: test -z "$(gofmt -l .)" || { gofmt -l .; exit 1; }
+      - run: go vet ./...
+      - run: go test -race ./...

@@ -16,13 +16,18 @@
   LSUIElement/NSExtension/NetworkExtension keys apply here: launchd
   invokes this executable directly by path, never through Launch
   Services, so there's no Dock/menu-bar presence to suppress and no
-  extension point to declare. NSAppTransportSecurity does apply, though,
-  and moved here from KarstSentryFilter/Info.plist (which no longer
-  makes any network request at all, now that uploading lives here
-  instead): ATS evaluates against the bundle actually making the
-  request, confirmed on real hardware (2026-12-23) the hard way:
-  shannon.homelab's plain-HTTP exception living only in Filter's
-  Info.plist did nothing for this bundle's own URLSession calls.
+  extension point to declare.
+
+  No NSAppTransportSecurity entry, on purpose. This bundle used to carry
+  a plain-HTTP exception for shannon.homelab (moved here from
+  KarstSentryFilter/Info.plist along with uploading itself, since ATS
+  evaluates against the bundle actually making the request), which let
+  reports and the device's bearer token cross the internet in
+  cleartext. The collector now sits behind Caddy with a publicly
+  trusted certificate (deploy/Caddyfile.snippet), so default ATS (HTTPS
+  only, TLS 1.2 or later, a trusted chain) is exactly what this bundle
+  should get. Uploader also refuses a non-https collector_url itself,
+  so re-adding an exception here would not bring plain HTTP back.
 -->
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
@@ -45,18 +50,5 @@
     <string>13.0</string>
     <key>NSHumanReadableCopyright</key>
     <string>Copyright the karst-sentry contributors. MIT OR Apache-2.0.</string>
-    <key>NSAppTransportSecurity</key>
-    <dict>
-        <key>NSExceptionDomains</key>
-        <dict>
-            <key>shannon.homelab</key>
-            <dict>
-                <key>NSIncludesSubdomains</key>
-                <false/>
-                <key>NSExceptionAllowsInsecureHTTPLoads</key>
-                <true/>
-            </dict>
-        </dict>
-    </dict>
 </dict>
 </plist>
