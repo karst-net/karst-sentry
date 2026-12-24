@@ -13,8 +13,8 @@ managed device (e.g. macOS, standard user)           collector host
 │                                           │ │       │  - /v1/devices/{id}/    │
 │ Filter extension (own OS process, root,  │ │ root-  │    events (bearer auth) │
 │ System Extension)                        │ │ owned  │  - SQLite storage       │
-│  - every new flow: remote ip:port,       │ │ dir    │  - / dashboard (basic   │
-│    proto, byte tally in/out              │ │ (0755, │    auth, admin-only)   │
+│  - every new flow: remote ip:port,       │ │ dir    │  - dashboard: own port, │
+│    proto, byte tally in/out              │ │ (0755, │    never forwarded     │
 │  - writes FlowRecord → flow-queue.jsonl ─┼─┤ not    └──────────────────────────┘
 │  - CorrelationTimer (own background      │ │ the App         ▲
 │    timer): drains both queues above,     │ │ Group           │ HTTPS POST,
@@ -278,15 +278,23 @@ network at all*, VPN tunnel or not — which is the real reason `Uploader`
 now runs in `KarstSentryReporter`, a plain root LaunchDaemon with none of
 a Network Extension provider's sandboxing, rather than inside
 `KarstSentryFilter` (see that section above). The actual deployment on
-shannon reaches the collector over the regular internet (the home router
-port-forwards one port to it), and since that collector has no
-publicly-trusted TLS cert yet, the "HTTPS" above is aspirational for now
-— the real `collector_url` is plain HTTP to a domain
-`KarstSentryReporter` carries a narrow ATS exception for (moved there
-from `KarstSentryFilter`'s own `Info.plist` along with `Uploader` itself,
-since ATS exceptions are evaluated per-bundle: one sitting in a bundle
-that no longer makes any network request does nothing for the bundle
-that now does).
+shannon reaches the collector over the regular internet: the home
+router forwards TCP 443, and only 443, to Caddy, which terminates TLS
+with a publicly trusted certificate it obtains itself and proxies only
+`/v1/devices/*` to the collector's ingest port
+(`deploy/Caddyfile.snippet`). So the "HTTPS" above is what actually
+happens end to end, as ADR-0081 in karst-net/karst describes it.
+`KarstSentryReporter` carries no ATS exception (default ATS applies),
+and `Uploader` refuses a `collector_url` that isn't `https`, so a
+misconfigured device fails loudly instead of sending its bearer token
+in cleartext.
+
+Earlier deployments (through December 2026) didn't work this way: the router forwarded the
+collector's one plain-HTTP port directly, `collector_url` was
+`http://`, and `KarstSentryReporter`'s `Info.plist` carried an ATS
+exception for it. Reports, the device bearer token and the admin
+dashboard's basic-auth credentials all crossed the internet in
+cleartext, on the same forwarded port.
 
 ## Why the collector doesn't share Karst's auth or network
 
@@ -298,6 +306,16 @@ host, different Nomad job), the collector:
 - checks its own HTTP basic-auth credential for the admin dashboard,
   rather than depending on the same Keycloak instance Karst's console
   uses.
+
+Within the collector itself, the agents' ingest routes and the admin
+dashboard are served on two separate listeners (`KARST_SENTRY_LISTEN_ADDR`,
+default `:8085`, and `KARST_SENTRY_ADMIN_LISTEN_ADDR`, default
+`127.0.0.1:8086`; the collector refuses to start if they share a port).
+The ingest listener serves only `/healthz` and `/v1/devices/`, so even a
+port forwarded straight to it can't expose the dashboard or its
+basic-auth prompt. The admin listener is meant for the LAN or the
+tailnet only: nothing forwards it, and Caddy's public site block
+doesn't proxy to it.
 
 Both choices keep this prototype's blast radius — a new, less-reviewed
 service — from reaching anything the Karst control plane depends on.

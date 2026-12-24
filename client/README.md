@@ -166,7 +166,8 @@ from karst#159.
 What's still genuinely open:
 
 - **Off the home network.** The deployed `collector_url` depends on the
-  home router's port-forward to `shannon`. Nothing has confirmed
+  home router forwarding 443 to Caddy on `shannon` (`collector_url` must
+  be `https`; `Uploader` refuses anything else). Nothing has confirmed
   DNS-proxying, filtering, correlation, or uploading still work — or
   fail how you'd want them to — on a network that doesn't route there
   at all, e.g. the school network that originally motivated this

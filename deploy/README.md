@@ -56,7 +56,47 @@ nomad job run ...   # same vars, once plan looks right
 dashboard password out of version control and out of `nomad job plan`'s
 own output.
 
-Add a site block to the host's existing Caddy config
-([`Caddyfile.snippet`](Caddyfile.snippet)) for the public hostname —
-a distinct hostname/route from whatever Karst's own console/control Caddy
-config already serves, not sharing it — then reload Caddy.
+## Exposing it: TLS in Caddy, dashboard off the internet
+
+The collector serves two listeners: agents' ingest on `listen_port`
+(8085) and the admin dashboard on `admin_port` (8086). Only the ingest
+routes ever go through the internet, and only through Caddy over TLS.
+
+1. Point a DNS A/AAAA record for the collector's public hostname at
+   shannon's external IP.
+2. Add a site block to the host's existing Caddy config
+   ([`Caddyfile.snippet`](Caddyfile.snippet)) for that hostname — a
+   distinct hostname/route from whatever Karst's own console/control
+   Caddy config already serves, not sharing it — then reload Caddy.
+   Caddy gets and renews a publicly trusted certificate for it on its
+   own, and proxies only `/v1/devices/*`; everything else is a 404.
+3. On the home router, forward **only TCP 443** to Caddy. Don't forward
+   8085 or 8086, and don't forward 80 (Caddy completes the ACME
+   TLS-ALPN-01 challenge on 443 alone). If a forward to 8085 exists from
+   before, remove it.
+4. Reach the dashboard on `http://<shannon's LAN or tailnet
+   address>:8086/`. Never port-forward 8086 or add it to a public Caddy
+   site.
+
+### Moving an existing deployment over
+
+Earlier deployments forwarded the collector's single plain-HTTP port
+straight from the router, with `collector_url` set to `http://...` and
+an App Transport Security exception in the reporter bundle. To move one
+over:
+
+1. Do steps 1–3 above and check that
+   `curl -X POST https://<hostname>/v1/devices/x/events` gets a `401`
+   from the collector, not a TLS error, and that `https://<hostname>/`
+   gets a `404`.
+2. Redeploy the job from this version (`nomad job run`, same vars) so
+   the dashboard moves to 8086.
+3. Install a client build from this version (it has no ATS exception and
+   refuses `http://`), and change each device's `config.json`
+   `collector_url` to `https://<hostname>`. Until both happen, that
+   device's reports queue up locally and upload once it's fixed; none
+   are lost.
+4. Remove the old router forward to 8085.
+5. Rotate what crossed the internet in cleartext: change the admin
+   password (`admin_pass` in `secrets.vars.hcl`, then redeploy), and
+   consider enrolling each device afresh for a new token.

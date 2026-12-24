@@ -46,7 +46,18 @@ It does **not** capture, by design:
 - The bearer token transmitted between agent and collector, if captured in
   transit, would let an attacker submit forged events for that device —
   it does not grant read access to past events (the dashboard uses a
-  separate admin credential).
+  separate admin credential). It travels only over TLS: the agent
+  refuses a `collector_url` that isn't `https`, carries no App Transport
+  Security exception, and the public path is Caddy on 443 with a
+  publicly trusted certificate. Earlier deployments (through December
+  2026) sent it, the reports and the dashboard's basic-auth credentials
+  over plain HTTP through a router port forward, so a token or admin
+  password from that period should be treated as possibly captured and
+  rotated.
+- The admin dashboard is served on its own collector listener, separate
+  from the agents' ingest port, and is meant to be reached over the LAN
+  or the tailnet only. Its basic-auth credential is never sent across
+  the internet as part of normal operation.
 
 ## Why a standard-user account on the device cannot disable it
 

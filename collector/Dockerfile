@@ -19,5 +19,7 @@ RUN CGO_ENABLED=0 GOOS=linux go build -ldflags="-s -w" -o /karst-sentry-collecto
 
 FROM gcr.io/distroless/static-debian12:nonroot
 COPY --from=builder /karst-sentry-collector /karst-sentry-collector
-EXPOSE 8085
+# 8085: agents' ingest (behind a TLS-terminating proxy). 8086: admin
+# dashboard, never forwarded. See cmd/karst-sentry-collector/main.go.
+EXPOSE 8085 8086
 ENTRYPOINT ["/karst-sentry-collector"]
