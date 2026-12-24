@@ -21,6 +21,18 @@ struct DurableQueueTests {
         VisitEvent(ts: 1_700_000_000, domain: "example.com", remoteIP: remoteIP, port: 443, proto: "TCP", clientApp: nil, bytesIn: 1, bytesOut: 1, durationMS: 1)
     }
 
+    /// A distinct, ordered `remoteIP` per `i`, so a test can tell
+    /// exactly which records went missing or came out twice.
+    static func numberedEvent(_ i: Int) -> VisitEvent {
+        VisitEvent(ts: 1_700_000_000, domain: "example.com", remoteIP: "10.\(i / 65536).\((i / 256) % 256).\(i % 256)", port: 443, proto: "TCP", clientApp: nil, bytesIn: 1, bytesOut: 1, durationMS: 1)
+    }
+
+    static func inode(_ path: String) -> UInt64? {
+        var info = stat()
+        guard stat(path, &info) == 0 else { return nil }
+        return UInt64(info.st_ino)
+    }
+
     @Test func appendAndPendingRoundTrip() throws {
         let queue = makeQueue()
         try queue.append(sampleEvent(remoteIP: "1.1.1.1"))
@@ -60,14 +72,16 @@ struct DurableQueueTests {
     // would be just as irrelevant to it as an entirely different
     // process's would be). If cross-process locking weren't actually
     // taking effect, `append` would return immediately, indifferent to
-    // the file being held locked elsewhere.
+    // the file being held locked elsewhere. The lock lives on the
+    // `.lock` sidecar, not the data file -- see
+    // `lockFileSurvivesCompactionUnchanged` below for why.
     @Test func appendWaitsForAnotherHolderOfTheFileLock() throws {
         let dir = FileManager.default.temporaryDirectory
         let url = dir.appendingPathComponent("karst-sentry-test-\(UUID().uuidString).jsonl")
         FileManager.default.createFile(atPath: url.path, contents: nil)
         let queue = DurableQueue<VisitEvent>(fileURL: url)
 
-        let fd = open(url.path, O_RDONLY)
+        let fd = open(url.path + ".lock", O_RDONLY)
         #expect(fd >= 0)
         defer { close(fd) }
         #expect(flock(fd, LOCK_EX) == 0)
@@ -174,6 +188,86 @@ struct DurableQueueTests {
         #expect(try queue.pending().count == 50)
     }
 
+    // The review finding this guards against (2026-12-24): `flock` used
+    // to be taken on the data file itself, but compaction replaces that
+    // file with an atomic write -- a rename, so a new inode. A caller
+    // blocked on the old inode and a caller opening the path afresh then
+    // both "held" the lock at once. The sidecar must therefore be the
+    // same inode before and after a compaction, while the data file is
+    // not (which is the whole reason it can't carry the lock).
+    @Test func lockFileSurvivesCompactionUnchanged() throws {
+        let dir = FileManager.default.temporaryDirectory
+        let url = dir.appendingPathComponent("karst-sentry-test-\(UUID().uuidString).jsonl")
+        let queue = DurableQueue<VisitEvent>(fileURL: url, compactionThreshold: 512)
+        for i in 0..<50 {
+            try queue.append(Self.numberedEvent(i))
+        }
+
+        let lockBefore = Self.inode(url.path + ".lock")
+        let dataBefore = Self.inode(url.path)
+        #expect(lockBefore != nil)
+        #expect(dataBefore != nil)
+
+        try queue.removeFirst(45)
+
+        #expect(Self.inode(url.path) != dataBefore, "compaction should have replaced the data file")
+        #expect(Self.inode(url.path + ".lock") == lockBefore)
+        #expect(try queue.pending().count == 5)
+    }
+
+    // End-to-end version of the same finding: one instance appending
+    // while a second, independent instance on the same file drains it
+    // with compaction on nearly every call. Two instances in one
+    // process stand in for two processes here the same way
+    // `appendWaitsForAnotherHolderOfTheFileLock` does: each has its own
+    // `NSLock` and opens its own descriptor, so only `flock` stands
+    // between them. With the lock on the data file this lost a handful
+    // of appends per few thousand (reproduced with two real processes
+    // doing the same lock-then-rename sequence); every appended record
+    // must come out exactly once, in order.
+    @Test func concurrentAppendAndCompactingDrainLoseNothing() throws {
+        let dir = FileManager.default.temporaryDirectory
+        let url = dir.appendingPathComponent("karst-sentry-test-\(UUID().uuidString).jsonl")
+        let writer = DurableQueue<VisitEvent>(fileURL: url)
+        let drainer = DurableQueue<VisitEvent>(fileURL: url, compactionThreshold: 512)
+        let total = 5000
+
+        let writerDone = DispatchSemaphore(value: 0)
+        let writerErrors = ErrorBox()
+        DispatchQueue.global().async {
+            for i in 0..<total {
+                do {
+                    try writer.append(Self.numberedEvent(i))
+                } catch {
+                    writerErrors.record(error)
+                }
+            }
+            writerDone.signal()
+        }
+
+        var drained: [String] = []
+        var writerFinished = false
+        while true {
+            // Checked *before* reading, so once it's seen as finished
+            // the read below is guaranteed to include every append.
+            if !writerFinished, writerDone.wait(timeout: .now()) == .success {
+                writerFinished = true
+            }
+            let batch = try drainer.pending()
+            if batch.isEmpty {
+                if writerFinished { break }
+                usleep(200)
+                continue
+            }
+            drained.append(contentsOf: batch.map(\.remoteIP))
+            try drainer.removeFirst(batch.count)
+        }
+
+        #expect(writerErrors.count == 0)
+        #expect(drained.count == total)
+        #expect(drained == (0..<total).map { Self.numberedEvent($0).remoteIP })
+    }
+
     @Test func genericOverDNSRecordAndFlowRecord() throws {
         let dir = FileManager.default.temporaryDirectory
         let dnsQueue = DurableQueue<DNSRecord>(fileURL: dir.appendingPathComponent("dns-\(UUID().uuidString).jsonl"))
@@ -184,5 +278,25 @@ struct DurableQueueTests {
 
         #expect(try dnsQueue.pending().first?.qname == "example.com")
         #expect(try flowQueue.pending().first?.remoteIP == "93.184.216.34")
+    }
+}
+
+/// Collects errors thrown on a background queue for a test to check
+/// afterwards; `@unchecked Sendable` for the same reason as
+/// `DurableQueue`'s own conformance -- every access takes `lock`.
+private final class ErrorBox: @unchecked Sendable {
+    private let lock = NSLock()
+    private var errors: [Error] = []
+
+    func record(_ error: Error) {
+        lock.lock()
+        defer { lock.unlock() }
+        errors.append(error)
+    }
+
+    var count: Int {
+        lock.lock()
+        defer { lock.unlock() }
+        return errors.count
     }
 }
