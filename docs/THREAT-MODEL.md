@@ -59,6 +59,13 @@ It does **not** capture, by design:
   from the agents' ingest port, and is meant to be reached over the LAN
   or the tailnet only. Its basic-auth credential is never sent across
   the internet as part of normal operation.
+- Because the browser re-sends that basic-auth credential on its own,
+  a page on another site that the admin visits could otherwise submit
+  the dashboard's forms. The dashboard refuses any state-changing
+  request that the browser marks as cross-origin (`Sec-Fetch-Site`, or
+  an `Origin` that doesn't match the dashboard's own host), so enrolling
+  a device works only from the dashboard itself or from a non-browser
+  client such as curl.
 
 ## Why a standard-user account on the device cannot disable it
 
