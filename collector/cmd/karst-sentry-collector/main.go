@@ -22,6 +22,7 @@ import (
 	"github.com/karst-net/karst-sentry/collector/internal/dashboard"
 	"github.com/karst-net/karst-sentry/collector/internal/enrich"
 	"github.com/karst-net/karst-sentry/collector/internal/ingest"
+	"github.com/karst-net/karst-sentry/collector/internal/retention"
 	"github.com/karst-net/karst-sentry/collector/internal/store"
 )
 
@@ -49,6 +50,11 @@ func main() {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(1)
 	}
+	retentionDays, err := retention.ParseDays(os.Getenv("KARST_SENTRY_RETENTION_DAYS"))
+	if err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(1)
+	}
 
 	s, err := store.Open(sqlitePath)
 	if err != nil {
@@ -66,6 +72,11 @@ func main() {
 	defer stop()
 
 	go reverseDNS.Run(ctx)
+	if retentionDays > 0 {
+		go retention.NewRunner(s, logger, retentionDays).Run(ctx)
+	} else {
+		logger.Warn("event retention is off: KARST_SENTRY_RETENTION_DAYS=0 keeps every event forever")
+	}
 
 	serveErr := make(chan error, 2)
 	for _, srv := range []struct {
@@ -79,7 +90,7 @@ func main() {
 			}
 		}()
 	}
-	logger.Info("karst-sentry-collector starting", "sqlite", sqlitePath)
+	logger.Info("karst-sentry-collector starting", "sqlite", sqlitePath, "retention_days", retentionDays)
 
 	exitCode := 0
 	select {

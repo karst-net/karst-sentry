@@ -58,6 +58,6 @@ struct UploaderTests {
             queue: makeQueue()
         )
 
-        #expect(try await uploader.flush() == 0)
+        #expect(try await uploader.flush() == FlushSummary(uploaded: 0, dropped: 0))
     }
 }

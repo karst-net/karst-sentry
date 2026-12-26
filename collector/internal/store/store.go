@@ -79,6 +79,11 @@ func migrations(db *sql.DB) error {
 	`); err != nil {
 		return fmt.Errorf("create reverse dns index: %w", err)
 	}
+	// For PurgeEventsBefore: the (device_id, ts) index can't serve a
+	// "ts < cutoff across every device" scan on its own.
+	if _, err := db.Exec(`CREATE INDEX IF NOT EXISTS visit_events_ts ON visit_events(ts)`); err != nil {
+		return fmt.Errorf("create ts index: %w", err)
+	}
 	return nil
 }
 
@@ -347,4 +352,35 @@ func (s *Store) DeleteEvents(deviceID string) error {
 		return fmt.Errorf("delete events: %w", err)
 	}
 	return nil
+}
+
+// purgeBatchSize bounds how many rows one DELETE removes, so the first
+// purge against a database that has kept everything for months doesn't
+// hold the single connection (see Open) long enough to stall ingest.
+const purgeBatchSize = 5000
+
+// PurgeEventsBefore irreversibly deletes every visit event, on every
+// device, whose ts is before cutoff, and returns how many it removed.
+// Device enrollments are never touched. It deletes in batches of
+// purgeBatchSize, so ingest can interleave between them.
+func (s *Store) PurgeEventsBefore(cutoff time.Time) (int64, error) {
+	var total int64
+	for {
+		res, err := s.db.Exec(`
+			DELETE FROM visit_events WHERE id IN (
+				SELECT id FROM visit_events WHERE ts < ? LIMIT ?
+			)
+		`, cutoff.Unix(), purgeBatchSize)
+		if err != nil {
+			return total, fmt.Errorf("purge events: %w", err)
+		}
+		n, err := res.RowsAffected()
+		if err != nil {
+			return total, fmt.Errorf("purge events: %w", err)
+		}
+		total += n
+		if n < purgeBatchSize {
+			return total, nil
+		}
+	}
 }

@@ -387,3 +387,77 @@ func TestGetDeviceAndListDevices(t *testing.T) {
 		t.Fatalf("expected 1 device, got %d", len(devices))
 	}
 }
+
+func TestPurgeEventsBeforeKeepsNewerEventsAndDevices(t *testing.T) {
+	s := openTestStore(t)
+	a, _, err := s.CreateDevice("a")
+	if err != nil {
+		t.Fatalf("CreateDevice: %v", err)
+	}
+	b, _, err := s.CreateDevice("b")
+	if err != nil {
+		t.Fatalf("CreateDevice: %v", err)
+	}
+	cutoff := time.Unix(1_700_000_000, 0).UTC()
+	event := func(device string, ts time.Time) VisitEvent {
+		return VisitEvent{DeviceID: device, TS: ts, RemoteIP: "203.0.113.1", Port: 443, Proto: "TCP"}
+	}
+	if err := s.InsertEvents([]VisitEvent{
+		event(a, cutoff.Add(-48*time.Hour)),
+		event(b, cutoff.Add(-time.Second)),
+		event(a, cutoff), // exactly at the cutoff: kept
+		event(b, cutoff.Add(time.Hour)),
+	}); err != nil {
+		t.Fatalf("InsertEvents: %v", err)
+	}
+
+	n, err := s.PurgeEventsBefore(cutoff)
+	if err != nil {
+		t.Fatalf("PurgeEventsBefore: %v", err)
+	}
+	if n != 2 {
+		t.Fatalf("expected 2 events purged, got %d", n)
+	}
+	far := time.Unix(0, 0).UTC()
+	future := cutoff.Add(24 * time.Hour)
+	for device, want := range map[string]int{a: 1, b: 1} {
+		got, err := s.QueryEvents(device, far, future)
+		if err != nil {
+			t.Fatalf("QueryEvents: %v", err)
+		}
+		if len(got) != want {
+			t.Fatalf("device %s: expected %d event left, got %d", device, want, len(got))
+		}
+		if got[0].TS.Before(cutoff) {
+			t.Fatalf("device %s: an event before the cutoff survived: %v", device, got[0].TS)
+		}
+	}
+	devices, err := s.ListDevices()
+	if err != nil || len(devices) != 2 {
+		t.Fatalf("expected both devices kept, got %d (err %v)", len(devices), err)
+	}
+}
+
+func TestPurgeEventsBeforeWorksAcrossBatches(t *testing.T) {
+	s := openTestStore(t)
+	id, _, err := s.CreateDevice("a")
+	if err != nil {
+		t.Fatalf("CreateDevice: %v", err)
+	}
+	old := time.Unix(1_600_000_000, 0).UTC()
+	events := make([]VisitEvent, purgeBatchSize*2+7)
+	for i := range events {
+		events[i] = VisitEvent{DeviceID: id, TS: old.Add(time.Duration(i) * time.Second), RemoteIP: "203.0.113.1", Port: 443, Proto: "TCP"}
+	}
+	if err := s.InsertEvents(events); err != nil {
+		t.Fatalf("InsertEvents: %v", err)
+	}
+
+	n, err := s.PurgeEventsBefore(time.Unix(1_700_000_000, 0))
+	if err != nil {
+		t.Fatalf("PurgeEventsBefore: %v", err)
+	}
+	if n != int64(len(events)) {
+		t.Fatalf("expected all %d events purged, got %d", len(events), n)
+	}
+}

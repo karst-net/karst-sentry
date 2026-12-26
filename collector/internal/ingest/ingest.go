@@ -80,16 +80,28 @@ func Handler(s *store.Store, logger *slog.Logger, nudge func()) http.Handler {
 				return
 			}
 			defer gz.Close()
-			body = io.LimitReader(gz, maxDecompressedBytes)
+			body = &capReader{r: gz, remaining: maxDecompressedBytes}
 		}
 
 		events, err := decodeNDJSON(deviceID, body)
 		if err != nil {
+			// Both rejections are logged: the agent drops a batch the
+			// collector keeps refusing (see client/SentryCore's
+			// Uploader), so these lines are the only record on this
+			// side of what was refused and why.
 			var tooLarge *http.MaxBytesError
-			if errors.As(err, &tooLarge) {
+			if errors.As(err, &tooLarge) || errors.Is(err, errDecompressedTooLarge) {
+				logger.Warn("rejected oversized event batch",
+					"device_id", deviceID,
+					"gzip", r.Header.Get("Content-Encoding") == "gzip",
+					"content_length", r.ContentLength,
+					"max_request_bytes", maxRequestBytes,
+					"max_decompressed_bytes", maxDecompressedBytes,
+				)
 				http.Error(w, "request body too large", http.StatusRequestEntityTooLarge)
 				return
 			}
+			logger.Warn("rejected malformed event batch", "device_id", deviceID, "error", err)
 			http.Error(w, "bad request body: "+err.Error(), http.StatusBadRequest)
 			return
 		}
@@ -113,6 +125,40 @@ func Handler(s *store.Store, logger *slog.Logger, nudge func()) http.Handler {
 		w.WriteHeader(http.StatusAccepted)
 	})
 	return mux
+}
+
+// errDecompressedTooLarge is capReader's error once a gzip body
+// expands past maxDecompressedBytes.
+var errDecompressedTooLarge = errors.New("decompressed request body too large")
+
+// capReader is io.LimitReader that fails instead of ending quietly. A
+// LimitReader at the cap looks like a clean end of input, so a batch
+// that expanded past maxDecompressedBytes and happened to be cut at a
+// line boundary was accepted with every event after the cut silently
+// lost; cut mid-line, it came back as a 400 that blamed the body's
+// syntax instead of its size.
+type capReader struct {
+	r         io.Reader
+	remaining int64
+}
+
+func (c *capReader) Read(p []byte) (int, error) {
+	if c.remaining <= 0 {
+		// Only an error if there really is more: a body of exactly the
+		// cap is fine.
+		var probe [1]byte
+		n, err := c.r.Read(probe[:])
+		if n > 0 {
+			return 0, errDecompressedTooLarge
+		}
+		return 0, err
+	}
+	if int64(len(p)) > c.remaining {
+		p = p[:c.remaining]
+	}
+	n, err := c.r.Read(p)
+	c.remaining -= int64(n)
+	return n, err
 }
 
 func bearerToken(r *http.Request) (string, bool) {

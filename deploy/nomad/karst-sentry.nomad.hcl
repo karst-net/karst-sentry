@@ -46,6 +46,12 @@ variable "admin_pass" {
   description = "HTTP basic-auth password for the admin dashboard. Pass via `nomad job run -var-file` from a file outside version control, not inline."
 }
 
+variable "retention_days" {
+  type        = number
+  default     = 180
+  description = "Days of visit events the collector keeps; older events are deleted hourly. 0 keeps every event forever."
+}
+
 variable "docker_network" {
   type        = string
   default     = "karst-sentry"
@@ -107,6 +113,7 @@ job "karst-sentry" {
         KARST_SENTRY_SQLITE_PATH       = "/data/karst-sentry.db"
         KARST_SENTRY_ADMIN_USER        = var.admin_user
         KARST_SENTRY_ADMIN_PASS        = var.admin_pass
+        KARST_SENTRY_RETENTION_DAYS    = "${var.retention_days}"
       }
 
       resources {

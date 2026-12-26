@@ -138,6 +138,21 @@ hundred events at a time, removing each batch only once the collector
 acknowledges it, so a backlog of any size makes steady forward progress
 and a mid-batch failure never has to redo already-confirmed work.
 
+**Why `Uploader` splits a refused batch instead of retrying it**: a
+4xx used to be treated like a 5xx, so one batch the collector would
+never accept (a 400 for a malformed event, a 413 for a body over its
+cap) was offered unchanged on every pass, forever, with the whole
+backlog stuck behind it. Now a 400, 413 or similar splits the batch in
+half and sends each half on its own, down to single events. A single
+refused event is dropped, but only once the collector has accepted
+something else in the same pass; if it refuses everything, that looks
+like the agent and collector disagreeing about the format, and nothing
+is dropped. A 401, 403, 404 or 405 is about the device or the URL, not
+the events, so it keeps the backlog without splitting, and 5xx, 408 and
+429 are retried unchanged on the next pass. The collector logs every
+400 and 413 it sends, with the device ID, so a dropped event always
+leaves a line on that side.
+
 **Why a queue skips lines it can't read, and stops growing at 64 MiB**
 (review of 2026-12-24): a process that crashed, or a Mac that lost
 power, partway through an append left half a line at the end of a
@@ -344,7 +359,13 @@ service — from reaching anything the Karst control plane depends on.
   reverse-DNS result (nullable; see "Why the collector also runs its own
   reverse-DNS lookups" above). Indexed on `(device_id, ts)` since every
   query is "this device, this time range," and on `remote_ip` for rows
-  still needing a reverse-DNS lookup.
+  still needing a reverse-DNS lookup, and on `ts` alone for the
+  retention purge.
+
+Visit events are kept for `KARST_SENTRY_RETENTION_DAYS` (default 180;
+`0` keeps them forever). Once at startup and then hourly, the collector
+deletes every event older than that, by the event's own `ts`, in batches
+so ingest isn't held up. Device enrollments are never purged.
 
 ## Multi-device shape
 
