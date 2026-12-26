@@ -21,8 +21,9 @@ import os.log
 /// registered below) uploads, independently of whether this process is
 /// even running, and a standard user account can't disable any of them
 /// -- see docs/THREAT-MODEL.md. All this app still does is ask macOS to
-/// activate/configure the extensions and register that daemon; it no
-/// longer displays anything from `SharedStorage.reportedLog()` -- the
+/// activate/configure the extensions and register that daemon; it
+/// displays no report contents and reads nothing from
+/// `SharedStorage.privilegedDirectory`, which is root-only -- the
 /// collector's own dashboard is where report contents are reviewed.
 final class AppDelegate: NSObject, NSApplicationDelegate {
     private static let log = OSLog(subsystem: "net.karst.sentry.status", category: "app")

@@ -108,27 +108,40 @@ public final class DurableQueue<Record: Codable> {
         self.lockURL = fileURL.deletingLastPathComponent()
             .appendingPathComponent(fileURL.lastPathComponent + ".lock")
         self.compactionThreshold = compactionThreshold
-        // Same explicit 0o644 as the data file below, for the same
-        // reason, and so the host app (which only reads) can still open
-        // it to take the lock. It never holds any data, only an inode
-        // for `flock` to lock -- see `timed`.
-        if !FileManager.default.fileExists(atPath: lockURL.path) {
-            FileManager.default.createFile(
-                atPath: lockURL.path, contents: nil,
-                attributes: [.posixPermissions: 0o644]
-            )
+        // Explicit 0o600, not whatever the creating process's umask
+        // would otherwise leave: `SharedStorage`'s queues hold every
+        // account's DNS and flow history, so only their owner (root, for
+        // the real queues) may read them, whichever root process
+        // happens to create a file first. The lock file never holds
+        // data, but nothing unprivileged has any reason to open it, and
+        // one that can open it can `flock` it and stall every writer.
+        // Re-asserted on files that already exist too, so a device that
+        // ran an earlier 0o644 build is tightened on upgrade.
+        for url in [lockURL, fileURL] {
+            if !FileManager.default.fileExists(atPath: url.path) {
+                FileManager.default.createFile(
+                    atPath: url.path, contents: nil,
+                    attributes: [.posixPermissions: Self.fileMode]
+                )
+            }
+            Self.restrictToOwner(url)
         }
-        if !FileManager.default.fileExists(atPath: fileURL.path) {
-            // Explicit 0o644, not whatever the creating process's umask
-            // would otherwise leave: `SharedStorage`'s privileged queues
-            // are meant to be world-readable but root-write-only
-            // regardless of which root process (DNS proxy extension,
-            // filter extension) happens to create the file first.
-            FileManager.default.createFile(
-                atPath: fileURL.path, contents: nil,
-                attributes: [.posixPermissions: 0o644]
-            )
+        if FileManager.default.fileExists(atPath: offsetURL.path) {
+            Self.restrictToOwner(offsetURL)
         }
+    }
+
+    /// The mode every file this queue owns is kept at: owner read/write
+    /// only. See `init`. Computed, not stored: Swift has no stored
+    /// static properties on a generic type.
+    static var fileMode: Int { 0o600 }
+
+    /// Puts `url` back to `fileMode`. Needed after every `.atomic` write
+    /// as well as in `init`: an atomic write renames a freshly created
+    /// file over the old one, and that new file gets the umask's mode
+    /// (0o644 for root's usual 022), not the mode the old one had.
+    private static func restrictToOwner(_ url: URL) {
+        _ = chmod(url.path, mode_t(fileMode))
     }
 
     /// Runs `body` under `lock`, timing both how long it took to acquire
@@ -190,12 +203,12 @@ public final class DurableQueue<Record: Codable> {
 
     /// Opens `lockURL` for `flock`. `init` normally created it already;
     /// this only creates it itself if something removed it since, and
-    /// then re-asserts 0o644 explicitly (as `init` does via
+    /// then re-asserts 0o600 explicitly (as `init` does via
     /// `FileManager`), since `open`'s own mode is filtered through the
     /// caller's umask. `O_EXCL` so only the process that actually
     /// created the file touches its mode; anyone who loses that race
     /// just opens the winner's. Returns -1 if it can't be opened at all
-    /// (e.g. the unprivileged host app finding it missing in a
+    /// (e.g. a process that isn't root finding it missing in a
     /// directory it can't write to).
     private func openLockDescriptor() -> Int32 {
         let path = lockURL.path
@@ -203,9 +216,9 @@ public final class DurableQueue<Record: Codable> {
         if existing >= 0 || errno != ENOENT {
             return existing
         }
-        let created = open(path, O_RDONLY | O_CLOEXEC | O_CREAT | O_EXCL, mode_t(0o644))
+        let created = open(path, O_RDONLY | O_CLOEXEC | O_CREAT | O_EXCL, mode_t(Self.fileMode))
         if created >= 0 {
-            _ = fchmod(created, mode_t(0o644))
+            _ = fchmod(created, mode_t(Self.fileMode))
             return created
         }
         return open(path, O_RDONLY | O_CLOEXEC)
@@ -279,6 +292,7 @@ public final class DurableQueue<Record: Codable> {
             }
             try writeOffset(0)
             try data.suffix(from: newOffset).write(to: fileURL, options: .atomic)
+            Self.restrictToOwner(fileURL)
         }
     }
 
@@ -294,6 +308,7 @@ public final class DurableQueue<Record: Codable> {
 
     private func writeOffset(_ offset: Int) throws {
         try Data(String(offset).utf8).write(to: offsetURL, options: .atomic)
+        Self.restrictToOwner(offsetURL)
     }
 
     /// The byte length of the first `count` newline-terminated lines in
@@ -314,44 +329,6 @@ public final class DurableQueue<Record: Codable> {
             index = data.index(after: index)
         }
         return data.count
-    }
-
-    /// Appends `records`, then trims from the front if the queue now
-    /// holds more than `maxCount` -- for a queue meant as a bounded,
-    /// rolling display log (see `SharedStorage.reportedLog`), never as
-    /// the durable source of truth plain `removeFirst`-driven draining
-    /// already guards elsewhere. Self-contained rather than calling
-    /// `append`/`removeFirst` in turn: both already take `lock` (via
-    /// `timed`), which is not reentrant.
-    ///
-    /// Deliberately ignores `offsetURL` entirely, unlike `removeFirst` --
-    /// correct only as long as a given file is drained by *either*
-    /// `removeFirst` or `appendCapped`, never both (true today: this is
-    /// only ever called on `reportedLog`, which no other method touches).
-    /// Fine to stay a full rewrite every call regardless: bounded by
-    /// `maxCount`, not by backlog size, so it was never the thing that
-    /// needed fixing in `removeFirst`'s own doc comment above.
-    public func appendCapped(_ records: [Record], maxCount: Int) throws {
-        guard !records.isEmpty else { return }
-        try timed("appendCapped") {
-            let handle = try FileHandle(forWritingTo: fileURL)
-            try handle.seekToEnd()
-            for record in records {
-                var data = try encoder.encode(record)
-                data.append(UInt8(ascii: "\n"))
-                try handle.write(contentsOf: data)
-            }
-            try handle.close()
-
-            let lines = try parseLines(Data(contentsOf: fileURL))
-            guard lines.count > maxCount else { return }
-            var out = Data()
-            for line in lines.suffix(maxCount) {
-                out.append(contentsOf: line)
-                out.append(UInt8(ascii: "\n"))
-            }
-            try out.write(to: fileURL, options: .atomic)
-        }
     }
 
     private func parseLines(_ data: Data) throws -> [Data] {

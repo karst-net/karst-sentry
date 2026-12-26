@@ -12,31 +12,43 @@ public enum SharedStorage {
     /// console user's own home directory -- fully writable there by the
     /// very standard-user account this tool exists to keep from
     /// tampering with its own capture history, no admin rights needed to
-    /// delete or truncate those `.jsonl` files directly. World-readable
-    /// (0o755 on the directory, 0o644 on each file via `DurableQueue`'s
-    /// own `init`/`appendCapped`) rather than root-only, though: the
-    /// host app reads `reportedLog()` to show what's been reported,
-    /// which is an intentional design choice, not an oversight -- read
-    /// access for the monitored user is wanted here, write access is
-    /// not. Only the two System Extensions, which run as root, ever
-    /// write to this directory.
+    /// delete or truncate those `.jsonl` files directly.
+    ///
+    /// Root-only, too (0o700 on the directory, 0o600 on each file via
+    /// `DurableQueue`): these files hold every DNS query and flow on the
+    /// device, for every account that uses it, so world-readable meant
+    /// any local account could read every other account's browsing
+    /// history (review of 2026-12-24). The only readers and writers are
+    /// the two System Extensions and `KarstSentryReporter`, all root.
+    /// It used to be 0o755/0o644 so the host app could show a
+    /// "Recent activity" list from a `reportedLog` queue here, but the
+    /// host app stopped showing that, so nothing unprivileged has any
+    /// reason to read this directory any more.
     public static let privilegedDirectory = URL(
         fileURLWithPath: "/Library/Application Support/net.karst.sentry", isDirectory: true
     )
 
     /// Creates `privilegedDirectory` with the right permissions if it
-    /// doesn't exist yet, and re-asserts them if it does. Only ever
-    /// succeeds run as root -- both extensions call this on startup; the
-    /// host app never does, since creating a directory under
-    /// `/Library/Application Support` needs root it doesn't have (nor
-    /// should it: it has no business writing here at all, only reading
-    /// `reportedLog()`).
+    /// doesn't exist yet, and re-asserts them if it does (so a device
+    /// that ran an earlier, 0o755 build is tightened on upgrade). Only
+    /// ever succeeds run as root -- both extensions call this on
+    /// startup; the host app never does, and has no business in this
+    /// directory at all.
     public static func ensurePrivilegedDirectory() {
+        ensureRootOnlyDirectory(privilegedDirectory)
+    }
+
+    /// `ensurePrivilegedDirectory`'s body, taking the directory so tests
+    /// can run it against a temporary one.
+    static func ensureRootOnlyDirectory(_ directory: URL) {
         let fm = FileManager.default
-        if !fm.fileExists(atPath: privilegedDirectory.path) {
-            try? fm.createDirectory(at: privilegedDirectory, withIntermediateDirectories: true)
+        if !fm.fileExists(atPath: directory.path) {
+            try? fm.createDirectory(
+                at: directory, withIntermediateDirectories: true,
+                attributes: [.posixPermissions: 0o700]
+            )
         }
-        try? fm.setAttributes([.posixPermissions: 0o755], ofItemAtPath: privilegedDirectory.path)
+        try? fm.setAttributes([.posixPermissions: 0o700], ofItemAtPath: directory.path)
     }
 
     // One shared instance per file, not a fresh `DurableQueue` on every
@@ -59,9 +71,6 @@ public enum SharedStorage {
     private static let uploadQueueInstance = DurableQueue<VisitEvent>(
         fileURL: privilegedDirectory.appendingPathComponent("upload-queue.jsonl")
     )
-    private static let reportedLogInstance = DurableQueue<VisitEvent>(
-        fileURL: privilegedDirectory.appendingPathComponent("reported-log.jsonl")
-    )
 
     /// Written by `KarstSentryDNSProxy`, read and drained by
     /// `KarstSentryFilter`'s `ReportingTimer`. Those are two different
@@ -79,13 +88,4 @@ public enum SharedStorage {
     /// Written by `ReportingTimer`'s correlation pass, drained by
     /// `Uploader` -- also both within `KarstSentryFilter`.
     public static func uploadQueue() -> DurableQueue<VisitEvent> { uploadQueueInstance }
-
-    /// A bounded, rolling log of events `Uploader` has already
-    /// successfully uploaded -- not a durable source of truth anything
-    /// drains in order the way `uploadQueue` is, purely so
-    /// `KarstSentryStatus` has something real to show in its "Recent
-    /// activity" menu. Per the explicit design choice that the
-    /// monitored user *can* see what's been reported here -- only the
-    /// collector's own dashboard shows more than this log's cap.
-    public static func reportedLog() -> DurableQueue<VisitEvent> { reportedLogInstance }
 }

@@ -43,8 +43,7 @@ guard let config = AgentConfig.load() else {
 
 let uploader = Uploader(
     config: UploaderConfig(collectorURL: config.collectorURL, deviceID: config.deviceID, token: config.token),
-    queue: SharedStorage.uploadQueue(),
-    reportedLog: SharedStorage.reportedLog()
+    queue: SharedStorage.uploadQueue()
 )
 
 // `main.swift` runs synchronously and this process should exit as soon
