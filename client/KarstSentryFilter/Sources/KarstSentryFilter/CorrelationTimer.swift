@@ -93,9 +93,8 @@ final class CorrelationTimer {
             } catch {
                 // Deliberately not surfaced anywhere a monitored user
                 // would see it: per docs/THREAT-MODEL.md, only the
-                // "Recent activity" display (successfully reported
-                // events only) and the collector's own dashboard show
-                // report contents. os_log is for an administrator
+                // collector's own dashboard shows report contents.
+                // os_log is for an administrator
                 // debugging this on the device directly (Console.app).
                 //
                 // `.public`: this describes a local correlation failure
