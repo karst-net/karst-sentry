@@ -14,7 +14,7 @@ managed device (e.g. macOS, standard user)           collector host
 │ Filter extension (own OS process, root,  │ │ root-  │    events (bearer auth) │
 │ System Extension)                        │ │ owned  │  - SQLite storage       │
 │  - every new flow: remote ip:port,       │ │ dir    │  - dashboard: own port, │
-│    proto, byte tally in/out              │ │ (0755, │    never forwarded     │
+│    proto, byte tally in/out              │ │ (0700, │    never forwarded     │
 │  - writes FlowRecord → flow-queue.jsonl ─┼─┤ not    └──────────────────────────┘
 │  - CorrelationTimer (own background      │ │ the App         ▲
 │    timer): drains both queues above,     │ │ Group           │ HTTPS POST,
@@ -27,17 +27,14 @@ managed device (e.g. macOS, standard user)           collector host
 │  - drains upload-queue.jsonl──────────────┼────────┘          │
 │  - Uploader POSTs each batch to the ─────┼───────────────────┘
 │    collector, removing it from the queue│
-│    only once acknowledged, mirroring     │
-│    each into a capped reported-log.jsonl │
-│    in the same dir                       │
+│    only once acknowledged                │
 │                                           │
 │ KarstSentryStatus.app (menu bar,         │
 │ standard user, no root)                  │
 │  - submits System Extension activation   │
 │    requests and registers the reporter   │
 │    LaunchDaemon (SMAppService.daemon())  │
-│  - reads (never writes) reported-log     │
-│    .jsonl for "Recent activity"          │
+│  - reads nothing from the queue dir      │
 └─────────────────────────────────────────┘
 ```
 
@@ -47,13 +44,14 @@ fully writable by that same standard user this tool exists to keep from
 tampering with its own capture history (found on real hardware,
 2026-12-21: deleting the queue files there took no admin rights at all).
 `SharedStorage.privilegedDirectory` is `/Library/Application
-Support/net.karst.sentry`, created and kept at `0755` by whichever
+Support/net.karst.sentry`, created and kept at `0700` by whichever
 extension gets there first (`ensurePrivilegedDirectory()`), with each
-file inside it at `0644` (`DurableQueue`'s own `init`): writable only by
-root (the two extensions and `KarstSentryReporter`), but still
-world-*readable*, since
-`reported-log.jsonl` is deliberately something the host app -- and so
-the monitored user -- can read (see docs/THREAT-MODEL.md).
+file inside it at `0600` (`DurableQueue`, which also puts that mode back
+after every atomic rewrite): readable and writable only by root (the two
+extensions and `KarstSentryReporter`). These files hold every DNS query
+and flow on the device, for every account on it, so nothing
+unprivileged may read them either (review of 2026-12-24; see
+docs/THREAT-MODEL.md). The host app reads nothing here.
 
 `AgentConfig`'s `config.json` lives here too, not the App Group
 container, even though it was never moved for the tampering reason

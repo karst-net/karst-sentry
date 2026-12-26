@@ -28,17 +28,18 @@ It does **not** capture, by design:
 
 ## Who can see the data
 
-- The device's own user **can** see a bounded window of recent reported
-  events from the device itself — the agent's menu bar app's "Recent
-  activity" list. This is a deliberate choice, not an oversight: a tool
-  whose job is accountability is less defensible if the person being
-  watched cannot check what it has actually sent, and showing a rolling
-  window costs nothing a determined reader of this source code (see
-  "Why this repository is public" below) couldn't already infer from the
-  data model. What the device's own user cannot do is see further back
-  than that window, or anything from any *other* device — both need the
-  collector's own admin credential, which is never stored on this device
-  (see `AgentConfig`'s own doc comment).
+- No account on the device can read report contents there unless it is
+  root. The queues the agent keeps under
+  `/Library/Application Support/net.karst.sentry` hold every DNS query
+  and flow on the device, for every account that uses it, so the
+  directory is `0700` and each file `0600`, owned by root (review of
+  2026-12-24: at `0755`/`0644` any local account could read every other
+  account's history). The menu bar app used to show a "Recent activity"
+  list from a world-readable copy of what had been reported; it stopped
+  showing it, and that copy is gone. What has been sent, for this device
+  or any other, is visible only with the collector's own admin
+  credential, which is never stored on this device (see `AgentConfig`'s
+  own doc comment).
 - Whoever holds the collector's admin credential can see everything for
   every device registered to that collector instance. In the first real
   deployment, that is one parent, for one device, registered to one
@@ -92,9 +93,8 @@ requiring admin approval the same way the System Extensions do) uploads
 — but the admin-auth boundary around both halves is the same one
 described here: neither is reachable or stoppable from the monitored
 account. The host app now only submits activation/registration requests
-and reads (never writes) a capped, world-readable log of what's already
-been successfully reported, for the "Recent activity" display above —
-it has no access to anything not yet uploaded, and no way to stop the
+and reads nothing from the root-only queue directory — it has no access
+to anything captured or uploaded, and no way to stop the
 extensions or the reporter daemon from capturing, correlating, or
 uploading regardless of whether it's even running.
 

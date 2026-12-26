@@ -25,9 +25,9 @@ import Foundation
 /// sidesteps the whole per-UID question, since that path is absolute,
 /// not App-Group-relative.
 ///
-/// This file is still world-readable (`0644`, like everything else in
-/// `privilegedDirectory`) -- including by a standard, monitored user
-/// account -- and that's fine: possessing this device's own upload
+/// `privilegedDirectory` is root-only (`0700`), so a standard account
+/// can't read this file even if its own mode is `0644`. Its exposure
+/// would be limited anyway: possessing this device's own upload
 /// token lets someone submit forged events for this device, nothing
 /// more. It does not grant access to past reports (the dashboard's
 /// separate admin credential is never stored on this device at all) and

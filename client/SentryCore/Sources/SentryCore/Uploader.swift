@@ -63,8 +63,6 @@ extension UploaderError: LocalizedError {
 public final class Uploader {
     private let config: UploaderConfig
     private let queue: DurableQueue<VisitEvent>
-    private let reportedLog: DurableQueue<VisitEvent>?
-    private let reportedLogCap: Int
     private let session: URLSession
     private let encoder = JSONEncoder()
 
@@ -93,15 +91,11 @@ public final class Uploader {
     public init(
         config: UploaderConfig,
         queue: DurableQueue<VisitEvent>,
-        reportedLog: DurableQueue<VisitEvent>? = nil,
-        reportedLogCap: Int = 200,
         session: URLSession = .shared,
         maxBatchSize: Int = 500
     ) {
         self.config = config
         self.queue = queue
-        self.reportedLog = reportedLog
-        self.reportedLogCap = reportedLogCap
         self.session = session
         self.maxBatchSize = maxBatchSize
     }
@@ -147,11 +141,6 @@ public final class Uploader {
             }
 
             try queue.removeFirst(events.count)
-            // Best-effort mirror of what was just confirmed uploaded, into a
-            // capped, world-readable log purely for `KarstSentryStatus`'s
-            // "Recent activity" menu -- never worth failing an otherwise
-            // successful upload over.
-            try? reportedLog?.appendCapped(events, maxCount: reportedLogCap)
             totalUploaded += events.count
 
             if events.count < maxBatchSize { break }

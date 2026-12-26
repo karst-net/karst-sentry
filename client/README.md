@@ -230,7 +230,7 @@ sudo tee "/Library/Application Support/net.karst.sentry/config.json" > /dev/null
   "collector_url": "https://sentry.example.com"
 }
 EOF
-sudo chmod 644 "/Library/Application Support/net.karst.sentry/config.json"
+sudo chmod 600 "/Library/Application Support/net.karst.sentry/config.json"
 ```
 
 `KarstSentryReporter` re-reads this fresh on every 300s `launchd`

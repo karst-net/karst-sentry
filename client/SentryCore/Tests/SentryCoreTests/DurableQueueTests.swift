@@ -268,6 +268,73 @@ struct DurableQueueTests {
         #expect(drained == (0..<total).map { Self.numberedEvent($0).remoteIP })
     }
 
+    static func mode(_ path: String) -> Int? {
+        var info = stat()
+        guard stat(path, &info) == 0 else { return nil }
+        return Int(info.st_mode) & 0o777
+    }
+
+    // Review of 2026-12-24: the queue files were 0o644, readable by any
+    // local account, and they hold every account's DNS and flow
+    // history. Every file a queue owns must be owner-only from the start.
+    @Test func newQueueFilesAreOwnerOnly() throws {
+        let dir = FileManager.default.temporaryDirectory
+        let url = dir.appendingPathComponent("karst-sentry-test-\(UUID().uuidString).jsonl")
+        let queue = DurableQueue<VisitEvent>(fileURL: url)
+        try queue.append(sampleEvent())
+        try queue.removeFirst(1)
+
+        #expect(Self.mode(url.path) == 0o600)
+        #expect(Self.mode(url.path + ".lock") == 0o600)
+        #expect(Self.mode(url.path + ".offset") == 0o600)
+    }
+
+    // A device that ran an earlier build already has 0o644 files; a
+    // queue opened on them must tighten them rather than only setting
+    // the mode on files it creates itself.
+    @Test func existingWorldReadableQueueFilesAreTightenedOnInit() throws {
+        let dir = FileManager.default.temporaryDirectory
+        let url = dir.appendingPathComponent("karst-sentry-test-\(UUID().uuidString).jsonl")
+        for path in [url.path, url.path + ".lock", url.path + ".offset"] {
+            #expect(FileManager.default.createFile(
+                atPath: path, contents: path.hasSuffix(".offset") ? Data("0".utf8) : nil,
+                attributes: [.posixPermissions: 0o644]
+            ))
+            #expect(Self.mode(path) == 0o644)
+        }
+
+        _ = DurableQueue<VisitEvent>(fileURL: url)
+
+        #expect(Self.mode(url.path) == 0o600)
+        #expect(Self.mode(url.path + ".lock") == 0o600)
+        #expect(Self.mode(url.path + ".offset") == 0o600)
+    }
+
+    // Compaction and the offset both finish with an `.atomic` write,
+    // which renames a brand-new file into place; that file's mode comes
+    // from the umask, not from the file it replaces. Forcing a
+    // permissive umask here makes sure the queue puts 0o600 back itself
+    // rather than relying on the umask happening to be strict.
+    @Test func compactionAndOffsetWritesStayOwnerOnly() throws {
+        let previousUmask = umask(0o022)
+        defer { umask(previousUmask) }
+
+        let dir = FileManager.default.temporaryDirectory
+        let url = dir.appendingPathComponent("karst-sentry-test-\(UUID().uuidString).jsonl")
+        let queue = DurableQueue<VisitEvent>(fileURL: url, compactionThreshold: 512)
+        for i in 0..<50 {
+            try queue.append(Self.numberedEvent(i))
+        }
+        let dataBefore = Self.inode(url.path)
+
+        try queue.removeFirst(45)
+
+        #expect(Self.inode(url.path) != dataBefore, "compaction should have replaced the data file")
+        #expect(Self.mode(url.path) == 0o600)
+        #expect(Self.mode(url.path + ".offset") == 0o600)
+        #expect(try queue.pending().count == 5)
+    }
+
     @Test func genericOverDNSRecordAndFlowRecord() throws {
         let dir = FileManager.default.temporaryDirectory
         let dnsQueue = DurableQueue<DNSRecord>(fileURL: dir.appendingPathComponent("dns-\(UUID().uuidString).jsonl"))
