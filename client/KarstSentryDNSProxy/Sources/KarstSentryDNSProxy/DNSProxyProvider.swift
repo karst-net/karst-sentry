@@ -320,7 +320,12 @@ final class DNSProxyProvider: NEDNSProxyProvider {
             if case .success = result {
                 state.lastResponseAt = now
             }
-            let drained = state.retired && state.router.isEmpty
+            // Two plain reads, not `a && b`: `&&`'s right side is an
+            // autoclosure, and capturing `state` in one inside this
+            // @Sendable completion is a Swift 6 error, not a warning.
+            let isRetired = state.retired
+            let isEmpty = state.router.isEmpty
+            let drained = isRetired && isEmpty
             self.stateLock.unlock()
 
             switch result {
