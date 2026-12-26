@@ -19,7 +19,8 @@ import (
 )
 
 // Handler serves the admin dashboard, gated by HTTP basic auth against a
-// single configured admin credential.
+// single configured admin credential. State-changing requests must also
+// come from the dashboard's own origin (see sameOrigin).
 func Handler(s *store.Store, adminUser, adminPass string) http.Handler {
 	mux := http.NewServeMux()
 
@@ -101,7 +102,7 @@ func Handler(s *store.Store, adminUser, adminPass string) http.Handler {
 		}
 	})
 
-	return basicAuth(adminUser, adminPass, mux)
+	return basicAuth(adminUser, adminPass, sameOrigin(mux))
 }
 
 func basicAuth(user, pass string, next http.Handler) http.Handler {
