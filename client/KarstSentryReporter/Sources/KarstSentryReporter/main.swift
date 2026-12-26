@@ -55,8 +55,13 @@ let done = DispatchSemaphore(value: 0)
 Task {
     defer { done.signal() }
     do {
-        let uploaded = try await uploader.flush()
-        logger.debug("uploaded \(uploaded) events")
+        let summary = try await uploader.flush()
+        logger.debug("uploaded \(summary.uploaded) events")
+        if summary.dropped > 0 {
+            // A count only, never the events themselves; the collector
+            // logs each refusal with its reason.
+            logger.notice("dropped \(summary.dropped, privacy: .public) events the collector refused")
+        }
     } catch {
         // `.public`: a networking-error description about our own
         // connection to the collector, never report contents -- see

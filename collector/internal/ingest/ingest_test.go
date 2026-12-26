@@ -189,3 +189,115 @@ func TestIngestNudgesOnlyWhenABatchHasAnUnresolvedEvent(t *testing.T) {
 		t.Fatalf("expected exactly one nudge when a batch contains an unresolved event, got %d", nudged)
 	}
 }
+
+func validLine() string {
+	return `{"ts":1700000000,"remote_ip":"93.184.216.34","port":443,"proto":"TCP","bytes_in":1,"bytes_out":1,"duration_ms":1}` + "\n"
+}
+
+func bufferLogger() (*slog.Logger, *bytes.Buffer) {
+	var buf bytes.Buffer
+	return slog.New(slog.NewTextHandler(&buf, nil)), &buf
+}
+
+func TestIngestLogsOversizedBody(t *testing.T) {
+	s := testStore(t)
+	id, token, err := s.CreateDevice("laptop")
+	if err != nil {
+		t.Fatalf("CreateDevice: %v", err)
+	}
+	logger, logs := bufferLogger()
+	handler := Handler(s, logger, nil)
+
+	oversized := strings.Repeat(validLine(), maxRequestBytes/len(validLine())+2)
+	req := httptest.NewRequest(http.MethodPost, "/v1/devices/"+id+"/events", strings.NewReader(oversized))
+	req.Header.Set("Authorization", "Bearer "+token)
+	rec := httptest.NewRecorder()
+	handler.ServeHTTP(rec, req)
+
+	if rec.Code != http.StatusRequestEntityTooLarge {
+		t.Fatalf("expected 413, got %d", rec.Code)
+	}
+	out := logs.String()
+	if !strings.Contains(out, "rejected oversized event batch") || !strings.Contains(out, "device_id="+id) {
+		t.Fatalf("expected a log line naming the device for the 413, got:\n%s", out)
+	}
+}
+
+// Before capReader, a gzip body that expanded past maxDecompressedBytes
+// was cut off quietly by io.LimitReader: accepted with the tail missing
+// if the cut fell between lines, or blamed on bad syntax if it didn't.
+func TestIngestRejectsGzipBodyThatExpandsPastTheCap(t *testing.T) {
+	s := testStore(t)
+	id, token, err := s.CreateDevice("laptop")
+	if err != nil {
+		t.Fatalf("CreateDevice: %v", err)
+	}
+	logger, logs := bufferLogger()
+	handler := Handler(s, logger, nil)
+
+	var buf bytes.Buffer
+	gz := gzip.NewWriter(&buf)
+	line := validLine()
+	for written := 0; written <= maxDecompressedBytes; written += len(line) {
+		io.WriteString(gz, line)
+	}
+	gz.Close()
+	if buf.Len() >= maxRequestBytes {
+		t.Fatalf("test body is %d bytes compressed; it must stay under maxRequestBytes to test the decompressed cap", buf.Len())
+	}
+
+	req := httptest.NewRequest(http.MethodPost, "/v1/devices/"+id+"/events", &buf)
+	req.Header.Set("Authorization", "Bearer "+token)
+	req.Header.Set("Content-Encoding", "gzip")
+	rec := httptest.NewRecorder()
+	handler.ServeHTTP(rec, req)
+
+	if rec.Code != http.StatusRequestEntityTooLarge {
+		t.Fatalf("expected 413 for a body that decompresses past the cap, got %d: %s", rec.Code, rec.Body.String())
+	}
+	got, err := s.QueryEvents(id, time.Unix(1699999000, 0).UTC(), time.Unix(1700001000, 0).UTC())
+	if err != nil {
+		t.Fatalf("QueryEvents: %v", err)
+	}
+	if len(got) != 0 {
+		t.Fatalf("expected nothing stored from a rejected batch, got %d events", len(got))
+	}
+	if !strings.Contains(logs.String(), "rejected oversized event batch") {
+		t.Fatalf("expected the 413 to be logged, got:\n%s", logs.String())
+	}
+}
+
+func TestIngestLogsMalformedBody(t *testing.T) {
+	s := testStore(t)
+	id, token, err := s.CreateDevice("laptop")
+	if err != nil {
+		t.Fatalf("CreateDevice: %v", err)
+	}
+	logger, logs := bufferLogger()
+	handler := Handler(s, logger, nil)
+
+	req := httptest.NewRequest(http.MethodPost, "/v1/devices/"+id+"/events", strings.NewReader(`{"ts":1700000000,"port":443,"proto":"TCP"}`+"\n"))
+	req.Header.Set("Authorization", "Bearer "+token)
+	rec := httptest.NewRecorder()
+	handler.ServeHTTP(rec, req)
+
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400, got %d", rec.Code)
+	}
+	if !strings.Contains(logs.String(), "rejected malformed event batch") {
+		t.Fatalf("expected the 400 to be logged, got:\n%s", logs.String())
+	}
+}
+
+func TestCapReaderAllowsExactlyTheCap(t *testing.T) {
+	data := strings.Repeat("x", 100)
+	got, err := io.ReadAll(&capReader{r: strings.NewReader(data), remaining: 100})
+	if err != nil || len(got) != 100 {
+		t.Fatalf("expected all 100 bytes and no error at exactly the cap, got %d bytes, err %v", len(got), err)
+	}
+
+	_, err = io.ReadAll(&capReader{r: strings.NewReader(data + "y"), remaining: 100})
+	if err != errDecompressedTooLarge {
+		t.Fatalf("expected errDecompressedTooLarge one byte past the cap, got %v", err)
+	}
+}
