@@ -63,13 +63,21 @@ jobs:
           APPLE_PROVISION_PROFILE_STATUS: ${{ secrets.APPLE_PROVISION_PROFILE_STATUS }}
           APPLE_PROVISION_PROFILE_DNSPROXY: ${{ secrets.APPLE_PROVISION_PROFILE_DNSPROXY }}
           APPLE_PROVISION_PROFILE_FILTER: ${{ secrets.APPLE_PROVISION_PROFILE_FILTER }}
+          APPLE_PROVISION_PROFILE_REPORTER: ${{ secrets.APPLE_PROVISION_PROFILE_REPORTER }}
+        # A secret that isn't set is left out of the environment rather than
+        # decoded to an empty file, so build-macos-app.sh --require-signing
+        # names exactly which profile is missing and stops.
         run: |
-          echo "$APPLE_PROVISION_PROFILE_STATUS" | base64 --decode > "$RUNNER_TEMP/status.provisionprofile"
-          echo "$APPLE_PROVISION_PROFILE_DNSPROXY" | base64 --decode > "$RUNNER_TEMP/dnsproxy.provisionprofile"
-          echo "$APPLE_PROVISION_PROFILE_FILTER" | base64 --decode > "$RUNNER_TEMP/filter.provisionprofile"
-          echo "KARST_SENTRY_PROVISION_PROFILE_STATUS=$RUNNER_TEMP/status.provisionprofile" >> "$GITHUB_ENV"
-          echo "KARST_SENTRY_PROVISION_PROFILE_DNSPROXY=$RUNNER_TEMP/dnsproxy.provisionprofile" >> "$GITHUB_ENV"
-          echo "KARST_SENTRY_PROVISION_PROFILE_FILTER=$RUNNER_TEMP/filter.provisionprofile" >> "$GITHUB_ENV"
+          for name in STATUS DNSPROXY FILTER REPORTER; do
+            secret="APPLE_PROVISION_PROFILE_$name"
+            if [ -z "${!secret}" ]; then
+              echo "::warning::secret $secret is not set"
+              continue
+            fi
+            file="$RUNNER_TEMP/$(echo "$name" | tr '[:upper:]' '[:lower:]').provisionprofile"
+            printf '%s' "${!secret}" | base64 --decode > "$file"
+            echo "KARST_SENTRY_PROVISION_PROFILE_$name=$file" >> "$GITHUB_ENV"
+          done
 
       - name: Decode notary credentials
         env:
@@ -95,6 +103,24 @@ jobs:
           codesign -d --entitlements - "$app/Contents/Library/SystemExtensions/net.karst.sentry.dnsproxy.systemextension"
           echo "==> net.karst.sentry.filter.systemextension entitlements"
           codesign -d --entitlements - "$app/Contents/Library/SystemExtensions/net.karst.sentry.filter.systemextension"
+          # The reporter sits under Contents/Library/LaunchDaemons, which
+          # --deep above isn't guaranteed to reach, so verify it on its own.
+          reporter="$app/Contents/Library/LaunchDaemons/net.karst.sentry.reporter.app"
+          codesign --verify --strict --verbose=2 "$reporter"
+          echo "==> net.karst.sentry.reporter.app entitlements"
+          codesign -d --entitlements - "$reporter"
+          # Every bundle has to carry its profile: without one, AMFI or the
+          # managed Mac's profile enforcement refuses to launch it.
+          for bundle in "$app" \
+              "$app/Contents/Library/SystemExtensions/net.karst.sentry.dnsproxy.systemextension" \
+              "$app/Contents/Library/SystemExtensions/net.karst.sentry.filter.systemextension" \
+              "$reporter"; do
+            if [ ! -s "$bundle/Contents/embedded.provisionprofile" ]; then
+              echo "::error::no embedded.provisionprofile in $bundle"
+              exit 1
+            fi
+            echo "==> $(basename "$bundle"): embedded.provisionprofile present"
+          done
         working-directory: client
 
       - name: Verify notarization

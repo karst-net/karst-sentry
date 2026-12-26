@@ -27,6 +27,11 @@
 #   KARST_SENTRY_NOTARY_KEY_ID  its key id
 #   KARST_SENTRY_NOTARY_ISSUER  the issuer UUID
 #
+# Under --require-signing all four profiles are required: a missing one,
+# an empty or unreadable file, or a profile for a different App ID than the
+# bundle's entitlements name stops the build. Without the flag each of those
+# is only a warning, so a local or unsigned build still works.
+#
 # Each provisioning-profile variable exists for the same reason karst's own
 # script's header comment gives: a build signed with a real Developer ID
 # certificate still fails AMFI's separate "is this specific restricted
@@ -200,16 +205,52 @@ codesign_with_timestamp() {
 codesign_identity="${KARST_SENTRY_CODESIGN_IDENTITY:-$(find_identity 'Developer ID Application' codesigning || true)}"
 
 if [ -n "$codesign_identity" ]; then
-  embed_profile() {
-    local var_name="$1" bundle="$2" label="$3"
-    local profile="${!var_name:-}"
-    if [ -n "$profile" ]; then
-      echo "==> embedding $label's provisioning profile"
-      cp "$profile" "$bundle/Contents/embedded.provisionprofile"
-    else
-      echo "==> no \$$var_name: $label's restricted entitlements will not" \
-        "validate -- AMFI refuses to launch it even fully signed"
+  # A missing or wrong profile is only a warning on a plain local build, but
+  # fatal under --require-signing: CI used to ship a signed app whose
+  # reporter had no profile at all, which launchd then refuses to spawn on
+  # a managed Mac (Reporter.entitlements' header comment has the detail),
+  # and the only sign of it was one warning line in the build log.
+  profile_problem() {
+    if [ "$require_signing" -eq 1 ]; then
+      echo "error: $* (--require-signing)" >&2
+      exit 1
     fi
+    echo "warning: $*" >&2
+  }
+
+  embed_profile() {
+    local var_name="$1" bundle="$2" label="$3" entitlements="$4"
+    local profile="${!var_name:-}"
+    if [ -z "$profile" ]; then
+      profile_problem "no \$$var_name: $label's restricted entitlements will" \
+        "not validate -- AMFI refuses to launch it even fully signed"
+      return 0
+    fi
+    if [ ! -s "$profile" ]; then
+      profile_problem "\$$var_name ($profile) is missing or empty"
+      return 0
+    fi
+
+    # Check the profile is actually for this bundle's App ID before
+    # embedding it, so a swapped or stale secret fails here and not on
+    # the target Mac.
+    local decoded want got
+    decoded="$(mktemp "${TMPDIR:-/tmp}/karst-sentry-profile.XXXXXX")"
+    if ! security cms -D -i "$profile" > "$decoded" 2>/dev/null; then
+      rm -f "$decoded"
+      profile_problem "\$$var_name ($profile) is not a readable provisioning profile"
+      return 0
+    fi
+    want="$(/usr/libexec/PlistBuddy -c 'Print :com.apple.application-identifier' "$entitlements")"
+    got="$(/usr/libexec/PlistBuddy -c 'Print :Entitlements:com.apple.application-identifier' "$decoded" 2>/dev/null || true)"
+    rm -f "$decoded"
+    if [ "$got" != "$want" ]; then
+      profile_problem "\$$var_name is for App ID '${got:-<none>}', but $label needs '$want'"
+      return 0
+    fi
+
+    echo "==> embedding $label's provisioning profile ($got)"
+    cp "$profile" "$bundle/Contents/embedded.provisionprofile"
   }
 
   # Inner bundles first, outer app last: codesign on a bundle seals
@@ -218,28 +259,32 @@ if [ -n "$codesign_identity" ]; then
   # signature covering an unsigned inner one (Apple's own signing-order
   # requirement, not a karst-sentry convention -- karst's own script notes
   # the same for its one extension).
-  embed_profile KARST_SENTRY_PROVISION_PROFILE_DNSPROXY "$dnsproxy_ext" "net.karst.sentry.dnsproxy.systemextension"
+  embed_profile KARST_SENTRY_PROVISION_PROFILE_DNSPROXY "$dnsproxy_ext" "net.karst.sentry.dnsproxy.systemextension" \
+    "$root/KarstSentryDNSProxy/DNSProxy.entitlements"
   echo "==> codesign net.karst.sentry.dnsproxy.systemextension"
   codesign_with_timestamp \
     --entitlements "$root/KarstSentryDNSProxy/DNSProxy.entitlements" \
     --sign "$codesign_identity" "$dnsproxy_ext"
   codesign --verify --strict --verbose=2 "$dnsproxy_ext"
 
-  embed_profile KARST_SENTRY_PROVISION_PROFILE_FILTER "$filter_ext" "net.karst.sentry.filter.systemextension"
+  embed_profile KARST_SENTRY_PROVISION_PROFILE_FILTER "$filter_ext" "net.karst.sentry.filter.systemextension" \
+    "$root/KarstSentryFilter/Filter.entitlements"
   echo "==> codesign net.karst.sentry.filter.systemextension"
   codesign_with_timestamp \
     --entitlements "$root/KarstSentryFilter/Filter.entitlements" \
     --sign "$codesign_identity" "$filter_ext"
   codesign --verify --strict --verbose=2 "$filter_ext"
 
-  embed_profile KARST_SENTRY_PROVISION_PROFILE_REPORTER "$reporter_app" "net.karst.sentry.reporter.app"
+  embed_profile KARST_SENTRY_PROVISION_PROFILE_REPORTER "$reporter_app" "net.karst.sentry.reporter.app" \
+    "$root/KarstSentryReporter/Reporter.entitlements"
   echo "==> codesign net.karst.sentry.reporter.app"
   codesign_with_timestamp \
     --entitlements "$root/KarstSentryReporter/Reporter.entitlements" \
     --sign "$codesign_identity" "$reporter_app"
   codesign --verify --strict --verbose=2 "$reporter_app"
 
-  embed_profile KARST_SENTRY_PROVISION_PROFILE_STATUS "$app" "KarstSentryStatus.app"
+  embed_profile KARST_SENTRY_PROVISION_PROFILE_STATUS "$app" "KarstSentryStatus.app" \
+    "$root/KarstSentryStatus/Status.entitlements"
   echo "==> codesign KarstSentryStatus.app"
   # One pass over the whole bundle, the two already-signed extensions
   # included -- their nested signatures survive being sealed into this
