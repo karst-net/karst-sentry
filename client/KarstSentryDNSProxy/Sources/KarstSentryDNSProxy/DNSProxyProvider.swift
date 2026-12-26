@@ -98,18 +98,27 @@ final class DNSProxyProvider: NEDNSProxyProvider {
     /// and rewrites the response's ID back to the client's original
     /// before relaying -- transparent to the flow, which only ever sees
     /// the ID it itself chose.
+    ///
+    /// The ID *we* assign is drawn at random from the free ones, and a
+    /// response is routed only if it also repeats the query's question
+    /// (karst-sentry review, 2026-12-24: sequential IDs from one fixed
+    /// source port, matched on ID alone, let an off-path sender answer
+    /// any lookup by guessing the next ID). `DNSQueryRouter` in
+    /// SentryCore does both, where it can be unit-tested.
     private final class EndpointState {
         let connection: Network.NWConnection
-        /// Keyed by the ID *we* assigned the outbound query, never by
-        /// the client's own ID -- see the type's own doc comment.
-        var pendingByOurID: [UInt16: PendingQuery] = [:]
-        var nextID: UInt16 = 0
+        var router = DNSQueryRouter<NEAppProxyUDPFlow>(timeout: DNSProxyProvider.pendingQueryTimeout)
+        let createdAt = Date()
+        /// Set once `lockedState(for:)` has rotated this connection out: it
+        /// takes no new queries, but keeps reading until its last
+        /// pending ones are answered or expire.
+        var retired = false
         /// Updated every time this connection actually relays a
         /// response. Starts at creation, not some zero/far-past value,
         /// so a connection that has never answered anything yet reads
         /// as "quiet since creation", not as already-overdue.
         ///
-        /// Exists for `state(for:)`'s watchdog check -- see its own doc
+        /// Exists for `lockedState(for:)`'s watchdog check -- see its own doc
         /// comment for why a connection going silently dead needs this
         /// instead of relying on `NWConnection`'s own state reporting.
         var lastResponseAt = Date()
@@ -119,15 +128,9 @@ final class DNSProxyProvider: NEDNSProxyProvider {
         }
     }
 
-    private struct PendingQuery {
-        let flow: NEAppProxyUDPFlow
-        let originalID: UInt16
-        let ts: Date
-    }
-
     /// Dropped rather than kept forever: a query whose answer never
     /// comes back (lost, or the upstream resolver never responds) would
-    /// otherwise sit in `pendingByOurID` for the rest of this long-lived
+    /// otherwise sit in the pending table for the rest of this long-lived
     /// process's life, now that connections -- and so the pending-query
     /// bookkeeping alongside them -- outlive any single flow instead of
     /// being torn down with it.
@@ -135,7 +138,7 @@ final class DNSProxyProvider: NEDNSProxyProvider {
 
     /// How long a shared connection can go without relaying any
     /// response, while queries are still outstanding on it, before
-    /// `state(for:)` gives up on it and starts a fresh one.
+    /// `lockedState(for:)` gives up on it and starts a fresh one.
     ///
     /// Found on real hardware (2026-12-22, recurring roughly hourly on
     /// `andersons-macbook-pro`): the whole proxy would silently stop
@@ -183,6 +186,10 @@ final class DNSProxyProvider: NEDNSProxyProvider {
     /// issue's permanent, 0%-CPU hang.
     private static let deadConnectionTimeout: TimeInterval = 5
 
+    /// When a shared connection is retired for a fresh one with a new
+    /// source port -- see `DNSConnectionRotationPolicy`'s doc comment.
+    private static let rotationPolicy = DNSConnectionRotationPolicy.default
+
     override func startProxy(options: [String: Any]?, completionHandler: @escaping (Error?) -> Void) {
         SharedStorage.ensurePrivilegedDirectory()
         dnsQueue = SharedStorage.dnsQueue()
@@ -203,18 +210,6 @@ final class DNSProxyProvider: NEDNSProxyProvider {
         return true
     }
 
-    /// The header ID every DNS message -- query or response -- carries in
-    /// its first two bytes (RFC 1035 §4.1.1), read directly rather than
-    /// through `DNSMessage`'s full parse: routing a query to its answer
-    /// must not depend on the rest of the message being well-formed, the
-    /// same way this proxy relays every byte it's handed regardless of
-    /// whether `DNSMessage` can parse it for observation.
-    private static func transactionID(of packet: Data) -> UInt16? {
-        guard packet.count >= 2 else { return nil }
-        let bytes = [UInt8](packet.prefix(2))
-        return UInt16(bytes[0]) << 8 | UInt16(bytes[1])
-    }
-
     /// Looks up or creates the shared state (connection + pending-query
     /// table) for `endpoint`, starting the connection's own long-lived
     /// receive loop exactly once, the first time any flow needs it --
@@ -228,15 +223,30 @@ final class DNSProxyProvider: NEDNSProxyProvider {
     /// instead just wait for `NWConnection` to report the failure
     /// itself. Checked lazily, on the next query that needs this
     /// endpoint, rather than on a timer -- same lazy-cleanup style as
-    /// the `pendingByOurID` pruning below, and it only matters exactly
+    /// the pending-table pruning in `DNSQueryRouter.route`, and it only matters exactly
     /// when a new query is about to be routed through it.
-    private func state(for endpoint: Network.NWEndpoint) -> EndpointState {
-        stateLock.lock()
-        defer { stateLock.unlock() }
+    ///
+    /// Also where a healthy connection is rotated out once
+    /// `rotationPolicy` says so, so queries don't all leave from one
+    /// fixed source port.
+    ///
+    /// The caller must hold `stateLock`, and keep holding it while it
+    /// routes its query on the returned state, so a rotation on another
+    /// flow's thread can't retire the state in between.
+    private func lockedState(for endpoint: Network.NWEndpoint) -> EndpointState {
         if let existing = statesByEndpoint[endpoint] {
-            let quietFor = Date().timeIntervalSince(existing.lastResponseAt)
-            if quietFor < Self.deadConnectionTimeout || existing.pendingByOurID.isEmpty {
-                return existing
+            let now = Date()
+            existing.router.pruneExpired(now: now)
+            let quietFor = now.timeIntervalSince(existing.lastResponseAt)
+            let isDead = quietFor >= Self.deadConnectionTimeout && !existing.router.isEmpty
+            if !isDead {
+                guard Self.rotationPolicy.shouldRotate(
+                    queriesRouted: existing.router.queriesRouted, createdAt: existing.createdAt, now: now
+                ) else {
+                    return existing
+                }
+                retire(existing, for: endpoint)
+                return newState(for: endpoint)
             }
             // The one log line this watchdog is actually for: without
             // it, a query that times out while this branch silently
@@ -245,13 +255,18 @@ final class DNSProxyProvider: NEDNSProxyProvider {
             // first try, worked on retry" report with nothing in the
             // logs to confirm or rule this watchdog in or out.
             let endpointDescription = String(describing: endpoint)
-            let abandonedCount = existing.pendingByOurID.count
+            let abandonedCount = existing.router.pendingCount
             logger.warning(
                 "watchdog: \(endpointDescription, privacy: .public) has been quiet for \(quietFor, format: .fixed(precision: 1))s with \(abandonedCount, privacy: .public) quer(ies) still pending on it -- replacing its connection"
             )
             existing.connection.cancel()
             statesByEndpoint[endpoint] = nil
         }
+        return newState(for: endpoint)
+    }
+
+    /// Caller holds `stateLock`.
+    private func newState(for endpoint: Network.NWEndpoint) -> EndpointState {
         let upstream = Network.NWConnection(to: endpoint, using: .udp)
         upstream.start(queue: .global(qos: .utility))
         let newState = EndpointState(connection: upstream)
@@ -260,12 +275,31 @@ final class DNSProxyProvider: NEDNSProxyProvider {
         return newState
     }
 
+    /// Takes `state` out of service for new queries. Its receive loop
+    /// keeps routing answers to the queries already sent on it and
+    /// cancels the connection once none are left; the timer is the
+    /// backstop for answers that never come, since by then every
+    /// pending query on it has expired anyway. Caller holds `stateLock`.
+    private func retire(_ state: EndpointState, for endpoint: Network.NWEndpoint) {
+        statesByEndpoint[endpoint] = nil
+        state.retired = true
+        if state.router.isEmpty {
+            state.connection.cancel()
+            return
+        }
+        let connectionBox = UncheckedSendableBox(value: state.connection)
+        DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + Self.pendingQueryTimeout) {
+            connectionBox.value.cancel()
+        }
+    }
+
     /// Reads every response off one shared connection for as long as it
     /// stays open, routing each one back to whichever flow's pending
-    /// query *our* ID rewrite matches, and rewriting the ID back to
-    /// that flow's own original choice before relaying -- see
-    /// `EndpointState`'s doc comment for why matching never trusts the
-    /// ID the response itself carries as belonging to any flow directly.
+    /// query it answers -- same ID *and* same question, per
+    /// `DNSQueryRouter` -- with the ID rewritten back to that flow's own
+    /// original choice. A response that matches nothing is dropped, and
+    /// nothing from it is logged: what the DNS queue records drives
+    /// correlation, so a forged answer must not reach it either.
     private func pumpUpstreamResponses(_ state: EndpointState, endpoint: Network.NWEndpoint) {
         state.connection.receiveMessage { [weak self] data, _, isComplete, error in
             guard let self else { return }
@@ -274,16 +308,28 @@ final class DNSProxyProvider: NEDNSProxyProvider {
             // empty array in `pumpFlowToUpstream` below, and the same
             // mistake (ignoring it and recursing anyway) pegged the CPU
             // here too before it was fixed.
-            guard var data, !data.isEmpty, error == nil else {
+            guard let data, !data.isEmpty, error == nil else {
                 self.forgetState(state, for: endpoint)
                 return
             }
-            if let ourID = Self.transactionID(of: data) {
-                self.stateLock.lock()
-                let pending = state.pendingByOurID.removeValue(forKey: ourID)
-                state.lastResponseAt = Date()
-                self.stateLock.unlock()
+            self.stateLock.lock()
+            let now = Date()
+            let result = state.router.match(response: data, now: now)
+            // Only a routed answer counts as the connection being alive:
+            // stray or forged packets shouldn't hold off the watchdog.
+            if case .success = result {
+                state.lastResponseAt = now
+            }
+            // Two plain reads, not `a && b`: `&&`'s right side is an
+            // autoclosure, and capturing `state` in one inside this
+            // @Sendable completion is a Swift 6 error, not a warning.
+            let isRetired = state.retired
+            let isEmpty = state.router.isEmpty
+            let drained = isRetired && isEmpty
+            self.stateLock.unlock()
 
+            switch result {
+            case .success(let match):
                 // Relay first, log after -- found on real hardware
                 // (2026-12-22): a page with many near-simultaneous
                 // lookups took visibly many seconds to load, with a
@@ -292,22 +338,28 @@ final class DNSProxyProvider: NEDNSProxyProvider {
                 // lock-serialized disk write -- before relaying the
                 // reply, so every one of those lookups' real answers
                 // sat blocked behind that write.
-                if let pending {
-                    data[data.startIndex] = UInt8(pending.originalID >> 8)
-                    data[data.startIndex + 1] = UInt8(pending.originalID & 0xFF)
-                    let flowBox = UncheckedSendableBox(value: pending.flow)
-                    let rewritten = data
-                    Task { try? await flowBox.value.writeDatagrams([(rewritten, endpoint)]) }
-                }
-                if let response = DNSMessage(packet: data), let qname = response.qname,
-                   !response.answerAddresses.isEmpty {
-                    let record = DNSRecord(ts: Date(), qname: qname, resolvedIPs: response.answerAddresses)
+                let flowBox = UncheckedSendableBox(value: match.token)
+                let response = match.response
+                Task { try? await flowBox.value.writeDatagrams([(response, endpoint)]) }
+                if let message = DNSMessage(packet: response), let qname = message.qname,
+                   !message.answerAddresses.isEmpty {
+                    let record = DNSRecord(ts: Date(), qname: qname, resolvedIPs: message.answerAddresses)
                     self.dnsLogQueue.async { [dnsQueue = self.dnsQueue] in
                         try? dnsQueue?.append(record)
                     }
                 }
+            case .failure(.questionMismatch):
+                let endpointDescription = String(describing: endpoint)
+                self.logger.notice(
+                    "dropped a response from \(endpointDescription, privacy: .public) whose question doesn't match the pending query with its ID"
+                )
+            case .failure:
+                break
             }
-            if isComplete {
+
+            if drained {
+                state.connection.cancel()
+            } else if isComplete {
                 self.forgetState(state, for: endpoint)
             } else {
                 self.pumpUpstreamResponses(state, endpoint: endpoint)
@@ -324,11 +376,11 @@ final class DNSProxyProvider: NEDNSProxyProvider {
     }
 
     /// Reads every outgoing datagram off `flow`, rewrites its transaction
-    /// ID to one *we* allocate (guaranteed free within this endpoint's
-    /// own pending table, so two flows can never collide the way a
-    /// client-chosen ID could -- see `EndpointState`'s doc comment), and
-    /// sends the rewritten datagram on the shared connection for its
-    /// destination.
+    /// ID to a random one *we* allocate (guaranteed free within this
+    /// connection's own pending table, so two flows can never collide
+    /// the way client-chosen IDs could -- see `EndpointState`'s doc
+    /// comment), and sends the rewritten datagram on the shared
+    /// connection for its destination.
     ///
     /// Confirmed against the real macOS 15 SDK by
     /// .github/workflows/macos-sentrydnsproxy-swift-build.yml: unlike an
@@ -354,30 +406,15 @@ final class DNSProxyProvider: NEDNSProxyProvider {
                 // immediate re-arming of itself.
                 guard let self, let datagrams, !datagrams.isEmpty, error == nil else { return }
                 for (datagram, endpoint) in datagrams {
-                    let state = self.state(for: endpoint)
-                    var outgoing = datagram
-                    if let originalID = Self.transactionID(of: datagram) {
-                        self.stateLock.lock()
-                        let now = Date()
-                        state.pendingByOurID = state.pendingByOurID.filter {
-                            now.timeIntervalSince($0.value.ts) < Self.pendingQueryTimeout
-                        }
-                        var ourID = state.nextID
-                        while state.pendingByOurID[ourID] != nil {
-                            ourID = ourID &+ 1
-                        }
-                        state.nextID = ourID &+ 1
-                        state.pendingByOurID[ourID] = PendingQuery(flow: flow, originalID: originalID, ts: now)
-                        self.stateLock.unlock()
-
-                        outgoing[outgoing.startIndex] = UInt8(ourID >> 8)
-                        outgoing[outgoing.startIndex + 1] = UInt8(ourID & 0xFF)
-                    }
-                    // Sent regardless of whether a transaction ID could
-                    // be read above -- this proxy relays every byte it's
-                    // handed, same as it always has; only the ability to
-                    // route back whatever answer comes depends on it.
-                    state.connection.send(content: outgoing, completion: .idempotent)
+                    self.stateLock.lock()
+                    let state = self.lockedState(for: endpoint)
+                    let routed = state.router.route(query: datagram, from: flow, now: Date())
+                    self.stateLock.unlock()
+                    // A query with no single parseable question is still
+                    // sent as is -- this proxy relays every byte it's
+                    // handed, same as it always has -- but with nothing to
+                    // check an answer against, none will be routed back.
+                    state.connection.send(content: routed ?? datagram, completion: .idempotent)
                 }
                 pumpFlowToUpstream()
             }

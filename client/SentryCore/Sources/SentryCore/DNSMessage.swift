@@ -85,7 +85,17 @@ public struct DNSMessage {
     /// inside the jumped-to location) -- callers resume parsing fields
     /// after the name from the second element, per RFC 1035 §4.1.4.
     private static func readName(_ bytes: [UInt8], at start: Int) -> (String, Int)? {
-        var labels: [String] = []
+        guard let (labels, next) = readLabels(bytes, at: start) else { return nil }
+        let name = labels.map { String(decoding: $0, as: UTF8.self) }.joined(separator: ".")
+        return (name, next)
+    }
+
+    /// Same walk as `readName`, but returning each label's raw bytes
+    /// instead of a dot-joined string, for callers that need to compare
+    /// names exactly (`DNSQuestion`): a label can itself contain a `.`
+    /// byte, so two different names can join to the same string.
+    static func readLabels(_ bytes: [UInt8], at start: Int) -> ([[UInt8]], Int)? {
+        var labels: [[UInt8]] = []
         var offset = start
         var afterFirstPointer: Int?
         var hops = 0
@@ -108,12 +118,11 @@ public struct DNSMessage {
                 continue
             }
             guard offset + 1 + length <= bytes.count else { return nil }
-            let labelBytes = bytes[(offset + 1)...(offset + length)]
-            labels.append(String(decoding: labelBytes, as: UTF8.self))
+            labels.append(Array(bytes[(offset + 1)...(offset + length)]))
             offset += 1 + length
         }
 
-        return (labels.joined(separator: "."), afterFirstPointer ?? offset)
+        return (labels, afterFirstPointer ?? offset)
     }
 
     /// RFC 5952 canonical form (zero-compressed, via `inet_ntop` rather
