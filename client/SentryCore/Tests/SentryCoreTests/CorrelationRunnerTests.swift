@@ -32,6 +32,39 @@ struct CorrelationRunnerTests {
         #expect(uploaded.first?.domain == "example.com")
     }
 
+    // Review of 2026-12-24: with the upload queue capped, a full upload
+    // queue (collector unreachable) must not stop the two input queues
+    // draining. Throwing out of `run()` would leave them undrained, so
+    // every later run re-appended the batch's earlier events as
+    // duplicates while the input queues filled up behind it.
+    @Test func fullUploadQueueStillDrainsBothInputQueues() throws {
+        let dir = FileManager.default.temporaryDirectory
+        let unique = UUID().uuidString
+        let dnsQueue = DurableQueue<DNSRecord>(fileURL: dir.appendingPathComponent("dns-\(unique).jsonl"))
+        let flowQueue = DurableQueue<FlowRecord>(fileURL: dir.appendingPathComponent("flow-\(unique).jsonl"))
+        // Room for one event (about 140 bytes), not two.
+        let uploadQueue = DurableQueue<VisitEvent>(
+            fileURL: dir.appendingPathComponent("upload-\(unique).jsonl"), maxPendingBytes: 200
+        )
+
+        let now = Date()
+        try dnsQueue.append(DNSRecord(ts: now, qname: "example.com", resolvedIPs: ["93.184.216.34"]))
+        for i in 1...3 {
+            try flowQueue.append(FlowRecord(
+                ts: now.addingTimeInterval(Double(i)), remoteIP: "93.184.216.34", port: 443, proto: "TCP",
+                clientApp: nil, bytesIn: 100, bytesOut: 50, durationMS: 10
+            ))
+        }
+
+        let runner = CorrelationRunner(dnsQueue: dnsQueue, flowQueue: flowQueue, uploadQueue: uploadQueue)
+        let appended = try runner.run()
+
+        #expect(appended == 1)
+        #expect(try uploadQueue.pending().count == 1)
+        #expect(try dnsQueue.pending().isEmpty)
+        #expect(try flowQueue.pending().isEmpty)
+    }
+
     /// Reproduces what real hardware showed on 2026-12-21/22: a 5-minute
     /// batch of DNS records (this timer only runs every 300s, per
     /// `ReportingTimer`), with the one that matters near the start and a

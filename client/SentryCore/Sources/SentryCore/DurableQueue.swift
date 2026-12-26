@@ -17,6 +17,12 @@ import Darwin
 import Glibc
 #endif
 
+public enum DurableQueueError: Error, Equatable {
+    /// `append` refused a record because the queue's pending bytes would
+    /// have passed `maxPendingBytes`. See `DurableQueue`'s doc comment.
+    case full(maxPendingBytes: Int)
+}
+
 /// An append-only on-disk queue of pending `Record`s, one JSON object per
 /// line. Durable across a process restarting, the Mac sleeping, or a
 /// crash between consuming a batch and acknowledging it: nothing is
@@ -70,8 +76,8 @@ import Glibc
 ///
 /// That `flock` has to be taken on `lockURL`, a sidecar file nothing
 /// ever replaces, not on `fileURL` itself: `removeFirst`'s compaction
-/// and `appendCapped`'s trim both finish with an `.atomic` write, which
-/// renames a new file -- a new inode -- over `fileURL`. A lock taken on
+/// finishes with an `.atomic` write, which renames a new file -- a new
+/// inode -- over `fileURL`. A lock taken on
 /// the data file's own descriptor is a lock on whichever inode that
 /// descriptor happened to open, so once one of those renames lands, a
 /// caller already blocked on the old inode and a caller that opens the
@@ -80,10 +86,46 @@ import Glibc
 /// first replaces it -- the exact lost append the `flock` existed to
 /// prevent (review of 2026-12-24). The sidecar's inode never changes,
 /// so every caller in every process contends on the same one.
+///
+/// Two more things the review of 2026-12-24 found:
+///
+/// - **Torn lines.** A writer that crashes, or a Mac that loses power,
+///   partway through `append`'s write leaves half a line at the end of
+///   the file. The next `append` used to write straight after it,
+///   gluing the fragment and the new record into one undecodable line,
+///   and `pending()` decoded every line with `try`, so that one line
+///   made every later `pending()` throw: the queue was stuck for good,
+///   and nothing behind it was ever delivered. Now `append` ends an
+///   unterminated fragment with a newline before it writes, so only the
+///   fragment is lost and never the new record; `pending()` skips a
+///   line that doesn't decode instead of throwing; and `removeFirst`
+///   copies each skipped line into the `.quarantine` sidecar (capped at
+///   `maxQuarantineBytes`) as it moves past it, so it can still be
+///   looked at but never blocks anything again. A final fragment with
+///   no newline is left where it is unless it decodes: under `flock`
+///   nothing else can be mid-write, so it can only be a crashed
+///   writer's leftovers, which the next `append` terminates.
+/// - **No size cap.** With the collector unreachable, every queue grew
+///   until the disk filled. `append` now refuses a record, throwing
+///   `DurableQueueError.full`, once the pending bytes (everything after
+///   the read offset) would pass `maxPendingBytes`. It refuses the
+///   newest record rather than dropping the oldest on purpose: dropping
+///   from the front would move the read offset under a consumer that
+///   has already called `pending()` but not yet `removeFirst`, whose
+///   `removeFirst(n)` would then remove `n` records it never saw. The
+///   first refusal, and the number refused once there's room again, are
+///   both logged, so a gap is never silent. The file itself can reach
+///   about twice the cap, since compaction only reclaims the consumed
+///   prefix once it is at least half the file.
+///
+/// `pending(limit:)` and `removeFirst` read forward from the offset in
+/// chunks rather than loading the whole file, so draining a large
+/// backlog a batch at a time costs each batch only what it reads.
 public final class DurableQueue<Record: Codable> {
     private let fileURL: URL
     private let offsetURL: URL
     private let lockURL: URL
+    private let quarantineURL: URL
     private let lock = NSLock()
     private let encoder = JSONEncoder()
     private let decoder = JSONDecoder()
@@ -101,13 +143,28 @@ public final class DurableQueue<Record: Codable> {
     /// constructing its own instance.
     private let compactionThreshold: Int
 
-    public init(fileURL: URL, compactionThreshold: Int = 1 << 20) {
+    /// The most pending bytes (everything after the read offset) `append`
+    /// lets the queue hold; see the type's doc comment. 64 MiB is a few
+    /// hundred thousand records, weeks of an ordinary Mac's DNS or flow
+    /// traffic, so only a long outage ever reaches it. Instance-level for
+    /// the same reason as `compactionThreshold`.
+    private let maxPendingBytes: Int
+
+    /// How many records `append` has refused since the queue last had
+    /// room, so the first refusal and the total can each be logged once
+    /// instead of once per record. Only touched under `lock`.
+    private var refusedWhileFull = 0
+
+    public init(fileURL: URL, compactionThreshold: Int = 1 << 20, maxPendingBytes: Int = 64 << 20) {
         self.fileURL = fileURL
         self.offsetURL = fileURL.deletingLastPathComponent()
             .appendingPathComponent(fileURL.lastPathComponent + ".offset")
         self.lockURL = fileURL.deletingLastPathComponent()
             .appendingPathComponent(fileURL.lastPathComponent + ".lock")
+        self.quarantineURL = fileURL.deletingLastPathComponent()
+            .appendingPathComponent(fileURL.lastPathComponent + ".quarantine")
         self.compactionThreshold = compactionThreshold
+        self.maxPendingBytes = maxPendingBytes
         // Explicit 0o600, not whatever the creating process's umask
         // would otherwise leave: `SharedStorage`'s queues hold every
         // account's DNS and flow history, so only their owner (root, for
@@ -126,10 +183,19 @@ public final class DurableQueue<Record: Codable> {
             }
             Self.restrictToOwner(url)
         }
-        if FileManager.default.fileExists(atPath: offsetURL.path) {
-            Self.restrictToOwner(offsetURL)
+        for url in [offsetURL, quarantineURL] where FileManager.default.fileExists(atPath: url.path) {
+            Self.restrictToOwner(url)
         }
     }
+
+    /// The most the `.quarantine` sidecar grows to. Lines that would take
+    /// it past this are logged and dropped rather than kept: it exists to
+    /// show what went wrong, and the first megabyte of bad lines shows
+    /// that as well as any more would.
+    static var maxQuarantineBytes: Int { 1 << 20 }
+
+    /// How much `forEachLine` reads at a time.
+    static var readChunkSize: Int { 64 << 10 }
 
     /// The mode every file this queue owns is kept at: owner read/write
     /// only. See `init`. Computed, not stored: Swift has no stored
@@ -229,25 +295,96 @@ public final class DurableQueue<Record: Codable> {
             var data = try encoder.encode(record)
             data.append(UInt8(ascii: "\n"))
 
-            let handle = try FileHandle(forWritingTo: fileURL)
+            let handle = try FileHandle(forUpdating: fileURL)
             defer { try? handle.close() }
-            try handle.seekToEnd()
-            try handle.write(contentsOf: data)
+            let size = Int(try handle.seekToEnd())
+
+            // A torn last line (see the type's doc comment): end it here,
+            // so it becomes one bad line of its own rather than the start
+            // of this record's line.
+            var bytes = Data()
+            if size > 0 {
+                try handle.seek(toOffset: UInt64(size - 1))
+                if try handle.read(upToCount: 1)?.first != UInt8(ascii: "\n") {
+                    bytes.append(UInt8(ascii: "\n"))
+                    #if canImport(os)
+                    logger.error(
+                        "append on \(self.fileURL.lastPathComponent, privacy: .public): ended a torn last line left by an interrupted write"
+                    )
+                    #endif
+                }
+                try handle.seekToEnd()
+            }
+            bytes.append(data)
+
+            // Only read the offset when the file alone is big enough for
+            // the cap to matter: pending bytes never exceed the file size.
+            if size + bytes.count > maxPendingBytes {
+                let offset = min(try readOffset(), size)
+                if size + bytes.count - offset > maxPendingBytes {
+                    if refusedWhileFull == 0 {
+                        #if canImport(os)
+                        logger.error(
+                            "append on \(self.fileURL.lastPathComponent, privacy: .public): queue is full (\(self.maxPendingBytes) pending bytes), refusing new records until it drains"
+                        )
+                        #endif
+                    }
+                    refusedWhileFull += 1
+                    throw DurableQueueError.full(maxPendingBytes: maxPendingBytes)
+                }
+            }
+
+            try handle.write(contentsOf: bytes)
+
+            if refusedWhileFull > 0 {
+                #if canImport(os)
+                let refused = refusedWhileFull
+                logger.error(
+                    "append on \(self.fileURL.lastPathComponent, privacy: .public): queue has room again after refusing \(refused) record(s) while full"
+                )
+                #endif
+                refusedWhileFull = 0
+            }
         }
     }
 
-    /// All pending records currently on disk, oldest first.
-    public func pending() throws -> [Record] {
+    /// The pending records currently on disk, oldest first: all of them,
+    /// or only the first `limit`. Lines that don't decode are skipped,
+    /// never thrown on; see the type's doc comment. `removeFirst(n)`
+    /// afterwards removes exactly the `n` records this returned first,
+    /// along with any skipped lines among or right after them.
+    public func pending(limit: Int = .max) throws -> [Record] {
         try timed("pending") {
-            let data = try Data(contentsOf: fileURL)
-            let offset = min(try readOffset(), data.count)
-            return try parse(data.suffix(from: offset))
+            var records: [Record] = []
+            guard limit > 0 else { return records }
+            var skipped = 0
+            let start = min(try readOffset(), try fileSize())
+            try forEachLine(from: start) { line, _, terminated in
+                if line.isEmpty { return true }
+                if let record = try? decoder.decode(Record.self, from: line) {
+                    records.append(record)
+                    return records.count < limit
+                }
+                if terminated { skipped += 1 }
+                return true
+            }
+            #if canImport(os)
+            if skipped > 0 {
+                logger.error(
+                    "pending on \(self.fileURL.lastPathComponent, privacy: .public): skipped \(skipped) line(s) that don't decode; removeFirst moves them to \(self.quarantineURL.lastPathComponent, privacy: .public)"
+                )
+            }
+            #endif
+            return records
         }
     }
 
-    /// Removes the first `count` pending records. Call only after a batch
-    /// of exactly those records has been fully consumed (correlated, or
-    /// uploaded, depending on which queue this is).
+    /// Removes the first `count` pending records -- the first `count` that
+    /// `pending()` returns -- together with any undecodable lines before,
+    /// among, or right after them, which are copied to the `.quarantine`
+    /// sidecar first. Call only after a batch of exactly those records
+    /// has been fully consumed (correlated, or uploaded, depending on
+    /// which queue this is).
     ///
     /// Tracks a read offset into the file rather than rewriting the whole
     /// remainder on every call, which used to cost O(remaining backlog)
@@ -257,7 +394,8 @@ public final class DurableQueue<Record: Codable> {
     /// reporter daemon crash-looping on a mid-deploy code-signature
     /// mismatch), an entirely avoidable cost on top of an already-bad
     /// situation. The common case now only touches `offsetURL`, a tiny
-    /// file, no matter how large the backlog is.
+    /// file, and reads only the lines it removes, no matter how large
+    /// the backlog is.
     ///
     /// The file itself is only physically rewritten -- to reclaim the
     /// consumed prefix's disk space -- once consumed-but-unreclaimed
@@ -280,18 +418,41 @@ public final class DurableQueue<Record: Codable> {
     /// duplicate and a rare silent gap, a project built around reporting
     /// honestly rather than guessing takes the loud one every time.
     public func removeFirst(_ count: Int) throws {
+        guard count > 0 else { return }
         try timed("removeFirst") {
-            let data = try Data(contentsOf: fileURL)
-            let offset = min(try readOffset(), data.count)
-            let consumed = Self.byteLength(ofFirstLines: count, in: data.suffix(from: offset))
-            let newOffset = offset + consumed
+            let size = try fileSize()
+            let offset = min(try readOffset(), size)
+            var newOffset = offset
+            var remaining = count
+            var quarantined: [Data] = []
+            try forEachLine(from: offset) { line, end, terminated in
+                if line.isEmpty {
+                    newOffset = end
+                    return true
+                }
+                if (try? decoder.decode(Record.self, from: line)) != nil {
+                    guard remaining > 0 else { return false }
+                    remaining -= 1
+                    newOffset = end
+                    return true
+                }
+                // A torn last line stays put until `append` ends it.
+                guard terminated else { return false }
+                quarantined.append(line)
+                newOffset = end
+                return true
+            }
+            if !quarantined.isEmpty {
+                quarantine(quarantined)
+            }
+            guard newOffset != offset else { return }
 
-            guard newOffset >= compactionThreshold, newOffset * 2 >= data.count else {
+            guard newOffset >= compactionThreshold, newOffset * 2 >= size else {
                 try writeOffset(newOffset)
                 return
             }
             try writeOffset(0)
-            try data.suffix(from: newOffset).write(to: fileURL, options: .atomic)
+            try readToEnd(from: newOffset).write(to: fileURL, options: .atomic)
             Self.restrictToOwner(fileURL)
         }
     }
@@ -311,32 +472,80 @@ public final class DurableQueue<Record: Codable> {
         Self.restrictToOwner(offsetURL)
     }
 
-    /// The byte length of the first `count` newline-terminated lines in
-    /// data, or data's whole length if it holds fewer than `count` lines
-    /// -- matching `dropFirst(count)` on parsed lines' own behavior when
-    /// asked to drop more lines than exist.
-    private static func byteLength(ofFirstLines count: Int, in data: Data) -> Int {
-        guard count > 0 else { return 0 }
-        var linesSeen = 0
-        var index = data.startIndex
-        while index < data.endIndex {
-            if data[index] == UInt8(ascii: "\n") {
-                linesSeen += 1
-                if linesSeen == count {
-                    return data.distance(from: data.startIndex, to: index) + 1
-                }
+    private func fileSize() throws -> Int {
+        let handle = try FileHandle(forReadingFrom: fileURL)
+        defer { try? handle.close() }
+        return Int(try handle.seekToEnd())
+    }
+
+    private func readToEnd(from offset: Int) throws -> Data {
+        let handle = try FileHandle(forReadingFrom: fileURL)
+        defer { try? handle.close() }
+        try handle.seek(toOffset: UInt64(offset))
+        return try handle.readToEnd() ?? Data()
+    }
+
+    /// Calls `body` with each line of the file from byte `start` on,
+    /// without its newline, along with the file offset just past it and
+    /// whether it ended in a newline (only the file's last line can
+    /// not), until `body` returns false or the file ends. Reads
+    /// `readChunkSize` at a time, so stopping early never reads the rest.
+    private func forEachLine(
+        from start: Int, _ body: (_ line: Data, _ end: Int, _ terminated: Bool) throws -> Bool
+    ) throws {
+        let handle = try FileHandle(forReadingFrom: fileURL)
+        defer { try? handle.close() }
+        try handle.seek(toOffset: UInt64(start))
+
+        let newline = UInt8(ascii: "\n")
+        var buffer = Data()
+        var bufferOffset = start // file offset of buffer's first byte
+        while let chunk = try handle.read(upToCount: Self.readChunkSize), !chunk.isEmpty {
+            buffer.append(chunk)
+            var lineStart = buffer.startIndex
+            while let lineEnd = buffer[lineStart...].firstIndex(of: newline) {
+                let end = bufferOffset + (lineEnd - buffer.startIndex) + 1
+                guard try body(Data(buffer[lineStart..<lineEnd]), end, true) else { return }
+                lineStart = lineEnd + 1
             }
-            index = data.index(after: index)
+            bufferOffset += lineStart - buffer.startIndex
+            buffer = Data(buffer[lineStart...])
         }
-        return data.count
+        if !buffer.isEmpty {
+            _ = try body(buffer, bufferOffset + buffer.count, false)
+        }
     }
 
-    private func parseLines(_ data: Data) throws -> [Data] {
-        data.split(separator: UInt8(ascii: "\n"), omittingEmptySubsequences: true).map { Data($0) }
-    }
-
-    private func parse(_ data: Data) throws -> [Record] {
-        try parseLines(data).map { try decoder.decode(Record.self, from: $0) }
+    /// Appends `lines` to the `.quarantine` sidecar, up to
+    /// `maxQuarantineBytes`. Best effort: a failure here is logged, never
+    /// thrown, since the lines are already being skipped and nothing
+    /// should stop the queue draining past them.
+    private func quarantine(_ lines: [Data]) {
+        var data = Data()
+        for line in lines {
+            data.append(line)
+            data.append(UInt8(ascii: "\n"))
+        }
+        let fm = FileManager.default
+        let existing = (try? fm.attributesOfItem(atPath: quarantineURL.path)[.size] as? Int) ?? 0
+        let kept = existing + data.count <= Self.maxQuarantineBytes
+        #if canImport(os)
+        logger.error(
+            "removeFirst on \(self.fileURL.lastPathComponent, privacy: .public): moved past \(lines.count) undecodable line(s) (\(data.count) bytes), \(kept ? "copied to" : "not kept: over the size cap of", privacy: .public) \(self.quarantineURL.lastPathComponent, privacy: .public)"
+        )
+        #endif
+        guard kept else { return }
+        if !fm.fileExists(atPath: quarantineURL.path) {
+            fm.createFile(
+                atPath: quarantineURL.path, contents: nil,
+                attributes: [.posixPermissions: Self.fileMode]
+            )
+        }
+        Self.restrictToOwner(quarantineURL)
+        guard let handle = try? FileHandle(forWritingTo: quarantineURL) else { return }
+        defer { try? handle.close() }
+        _ = try? handle.seekToEnd()
+        try? handle.write(contentsOf: data)
     }
 }
 
