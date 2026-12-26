@@ -138,6 +138,22 @@ hundred events at a time, removing each batch only once the collector
 acknowledges it, so a backlog of any size makes steady forward progress
 and a mid-batch failure never has to redo already-confirmed work.
 
+**Why a queue skips lines it can't read, and stops growing at 64 MiB**
+(review of 2026-12-24): a process that crashed, or a Mac that lost
+power, partway through an append left half a line at the end of a
+queue file, and one undecodable line used to make every later read of
+that queue throw, so nothing behind it was ever delivered. Each queue
+now ends a torn last line before its next append, skips any line that
+doesn't decode, and copies skipped lines into a `.quarantine` file
+beside it (capped at 1 MiB) as it drains past them. With the collector
+unreachable the queues also used to grow until the disk filled; each
+now refuses new records once 64 MiB is waiting, logging the first
+refusal and the total once it has room again, and `CorrelationTimer`
+keeps draining the DNS and flow queues while the upload queue is full
+rather than retrying (and duplicating) the same batch forever. See
+`DurableQueue`'s doc comment for why it refuses the newest record
+rather than dropping the oldest.
+
 ## Why correlation happens on-device
 
 A raw packet or flow record only has an IP address, not a domain name.

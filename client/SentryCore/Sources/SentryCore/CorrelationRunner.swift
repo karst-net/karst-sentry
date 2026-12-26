@@ -29,7 +29,8 @@ public final class CorrelationRunner {
     }
 
     /// Returns the number of flows correlated and appended to the upload
-    /// queue. Safe to call repeatedly; an empty pass is a no-op.
+    /// queue (fewer than were drained if a full upload queue refused
+    /// some). Safe to call repeatedly; an empty pass is a no-op.
     ///
     /// Found on real hardware (2026-12-21/22): flows uploaded fine but
     /// never once had a domain attached, even ones well within
@@ -53,12 +54,24 @@ public final class CorrelationRunner {
         let flows = try flowQueue.pending()
 
         var dnsIndex = 0
+        var appended = 0
         for flow in flows {
             while dnsIndex < dnsRecords.count && dnsRecords[dnsIndex].ts <= flow.ts {
                 correlator.observe(dnsRecords[dnsIndex])
                 dnsIndex += 1
             }
-            try uploadQueue.append(correlator.resolve(flow))
+            // A full upload queue (the collector unreachable for a long
+            // time) refuses this event, and `DurableQueue` logs it. Carry
+            // on regardless: throwing here would leave both input queues
+            // undrained, so every later run would re-append this batch's
+            // earlier events as duplicates and the input queues would
+            // fill up behind it too.
+            do {
+                try uploadQueue.append(correlator.resolve(flow))
+                appended += 1
+            } catch DurableQueueError.full {
+                continue
+            }
         }
         // Any DNS records after the last flow in this batch: not needed
         // to resolve anything here, but still observed so they're
@@ -77,7 +90,7 @@ public final class CorrelationRunner {
         try flowQueue.removeFirst(flows.count)
         try dnsQueue.removeFirst(dnsRecords.count)
 
-        return flows.count
+        return appended
     }
 }
 

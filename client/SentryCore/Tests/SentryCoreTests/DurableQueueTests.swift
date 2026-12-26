@@ -335,6 +335,149 @@ struct DurableQueueTests {
         #expect(try queue.pending().count == 5)
     }
 
+    // MARK: - Torn lines and the size cap (review of 2026-12-24)
+
+    static func encodedLine(_ event: VisitEvent) throws -> Data {
+        try JSONEncoder().encode(event) + Data("\n".utf8)
+    }
+
+    static func fileURL() -> URL {
+        FileManager.default.temporaryDirectory
+            .appendingPathComponent("karst-sentry-test-\(UUID().uuidString).jsonl")
+    }
+
+    // A writer that died partway through its write leaves half a line at
+    // the end. That used to make every `pending()` throw from then on,
+    // and the next append glued itself onto the fragment, so the new
+    // record was lost too. Now the fragment alone is lost.
+    @Test func tornLastLineNeitherBlocksPendingNorEatsTheNextAppend() throws {
+        let url = Self.fileURL()
+        let fragment = Data(#"{"ts":1700000000,"domain":"exa"#.utf8)
+        try (Self.encodedLine(Self.numberedEvent(1)) + fragment).write(to: url)
+        let queue = DurableQueue<VisitEvent>(fileURL: url)
+
+        #expect(try queue.pending().map(\.remoteIP) == [Self.numberedEvent(1).remoteIP])
+
+        try queue.append(Self.numberedEvent(2))
+        #expect(try queue.pending().map(\.remoteIP) == [1, 2].map { Self.numberedEvent($0).remoteIP })
+
+        try queue.removeFirst(2)
+        #expect(try queue.pending().isEmpty)
+        let quarantined = try Data(contentsOf: URL(fileURLWithPath: url.path + ".quarantine"))
+        #expect(quarantined == fragment + Data("\n".utf8))
+        #expect(Self.mode(url.path + ".quarantine") == 0o600)
+    }
+
+    // A bad line anywhere, not only at the end, is skipped by `pending()`
+    // and counted by neither `pending()` nor `removeFirst`, so the two
+    // still agree on which records a batch was.
+    @Test func undecodableLineMidQueueIsSkippedAndQuarantined() throws {
+        let url = Self.fileURL()
+        let garbage = Data("not json at all".utf8)
+        try (Self.encodedLine(Self.numberedEvent(1)) + garbage + Data("\n".utf8)
+            + Self.encodedLine(Self.numberedEvent(2))).write(to: url)
+        let queue = DurableQueue<VisitEvent>(fileURL: url)
+
+        #expect(try queue.pending().map(\.remoteIP) == [1, 2].map { Self.numberedEvent($0).remoteIP })
+
+        try queue.removeFirst(1)
+        #expect(try queue.pending().map(\.remoteIP) == [Self.numberedEvent(2).remoteIP])
+        let quarantined = try Data(contentsOf: URL(fileURLWithPath: url.path + ".quarantine"))
+        #expect(quarantined == garbage + Data("\n".utf8))
+
+        try queue.removeFirst(1)
+        #expect(try queue.pending().isEmpty)
+    }
+
+    // A torn last line that `removeFirst` reaches stays where it is
+    // rather than being consumed, since under the lock it can only be
+    // left over from a crash, and the next append ends it.
+    @Test func removeFirstLeavesATornTailForTheNextAppendToEnd() throws {
+        let url = Self.fileURL()
+        let fragment = Data(#"{"ts":17"#.utf8)
+        try (Self.encodedLine(Self.numberedEvent(1)) + fragment).write(to: url)
+        let queue = DurableQueue<VisitEvent>(fileURL: url)
+
+        try queue.removeFirst(1)
+        #expect(try queue.pending().isEmpty)
+        #expect(!FileManager.default.fileExists(atPath: url.path + ".quarantine"))
+
+        try queue.append(Self.numberedEvent(2))
+        #expect(try queue.pending().map(\.remoteIP) == [Self.numberedEvent(2).remoteIP])
+        try queue.removeFirst(1)
+        #expect(try queue.pending().isEmpty)
+        let quarantined = try Data(contentsOf: URL(fileURLWithPath: url.path + ".quarantine"))
+        #expect(quarantined == fragment + Data("\n".utf8))
+    }
+
+    // A crash between writing a record and its newline (or a file from
+    // another tool with no final newline) still delivers that record,
+    // and the next append doesn't glue onto it.
+    @Test func completeLastRecordWithoutANewlineIsStillDelivered() throws {
+        let url = Self.fileURL()
+        try JSONEncoder().encode(Self.numberedEvent(1)).write(to: url)
+        let queue = DurableQueue<VisitEvent>(fileURL: url)
+
+        #expect(try queue.pending().map(\.remoteIP) == [Self.numberedEvent(1).remoteIP])
+        try queue.append(Self.numberedEvent(2))
+        #expect(try queue.pending().map(\.remoteIP) == [1, 2].map { Self.numberedEvent($0).remoteIP })
+        try queue.removeFirst(2)
+        #expect(try queue.pending().isEmpty)
+        #expect(!FileManager.default.fileExists(atPath: url.path + ".quarantine"))
+    }
+
+    // The queue used to grow until the disk filled. Once full it now
+    // refuses the newest record, keeps every one it already accepted,
+    // and takes records again as soon as a consumer drains some.
+    @Test func appendRefusesNewRecordsOnceFullAndRecoversAfterDraining() throws {
+        let url = Self.fileURL()
+        let lineSize = try Self.encodedLine(Self.numberedEvent(0)).count
+        // A few bytes of slack: records 10 and up are one byte longer.
+        let cap = lineSize * 10 + 5
+        let queue = DurableQueue<VisitEvent>(fileURL: url, maxPendingBytes: cap)
+
+        for i in 0..<10 {
+            try queue.append(Self.numberedEvent(i))
+        }
+        #expect(throws: DurableQueueError.full(maxPendingBytes: cap)) {
+            try queue.append(Self.numberedEvent(10))
+        }
+        #expect(throws: DurableQueueError.full(maxPendingBytes: cap)) {
+            try queue.append(Self.numberedEvent(11))
+        }
+        #expect(try queue.pending().map(\.remoteIP) == (0..<10).map { Self.numberedEvent($0).remoteIP })
+
+        try queue.removeFirst(3)
+        for i in 12..<15 {
+            try queue.append(Self.numberedEvent(i))
+        }
+        #expect(throws: DurableQueueError.full(maxPendingBytes: cap)) {
+            try queue.append(Self.numberedEvent(15))
+        }
+        #expect(try queue.pending().map(\.remoteIP)
+            == (Array(3..<10) + Array(12..<15)).map { Self.numberedEvent($0).remoteIP })
+    }
+
+    // `Uploader` takes one batch at a time, so `pending(limit:)` must
+    // hand back exactly the first `limit` records, and reading in chunks
+    // must not split or drop a line that straddles a chunk boundary.
+    @Test func pendingLimitAndChunkedReadsStayExact() throws {
+        let queue = DurableQueue<VisitEvent>(fileURL: Self.fileURL())
+        // Several times `readChunkSize`, so lines cross chunk edges.
+        let total = 2000
+        for i in 0..<total {
+            try queue.append(Self.numberedEvent(i))
+        }
+
+        #expect(try queue.pending(limit: 7).map(\.remoteIP) == (0..<7).map { Self.numberedEvent($0).remoteIP })
+        #expect(try queue.pending(limit: 0).isEmpty)
+        #expect(try queue.pending().map(\.remoteIP) == (0..<total).map { Self.numberedEvent($0).remoteIP })
+
+        try queue.removeFirst(1234)
+        #expect(try queue.pending(limit: 2).map(\.remoteIP) == [1234, 1235].map { Self.numberedEvent($0).remoteIP })
+        #expect(try queue.pending().count == total - 1234)
+    }
+
     @Test func genericOverDNSRecordAndFlowRecord() throws {
         let dir = FileManager.default.temporaryDirectory
         let dnsQueue = DurableQueue<DNSRecord>(fileURL: dir.appendingPathComponent("dns-\(UUID().uuidString).jsonl"))

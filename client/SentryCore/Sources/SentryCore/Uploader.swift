@@ -118,9 +118,10 @@ public final class Uploader {
         }
         var totalUploaded = 0
         while true {
-            let pending = try queue.pending()
-            guard !pending.isEmpty else { break }
-            let events = Array(pending.prefix(maxBatchSize))
+            // Only this batch's worth, not the whole backlog every time
+            // round (review of 2026-12-24).
+            let events = try queue.pending(limit: maxBatchSize)
+            guard !events.isEmpty else { break }
 
             var body = Data()
             for event in events {
